@@ -243,16 +243,23 @@ async def init_db() -> None:
             """
         )
         await _init_apple_credentials(db)
-        # Runtime settings — key/value store for configuration that can be
-        # changed without a container restart.  Reserved for the v1.x admin UI.
-        # Values are JSON-encoded so they can hold strings, booleans, lists, etc.
-        # Keys follow the pattern: "<module>.<setting>" e.g. "scim.name_split_mode"
+        # Only the admin settings service writes these JSON overrides.
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS runtime_settings (
               key        TEXT PRIMARY KEY,
               value      TEXT NOT NULL,
               updated_at INTEGER NOT NULL
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS settings_audit (
+              revision INTEGER PRIMARY KEY AUTOINCREMENT,
+              changed_at INTEGER NOT NULL,
+              actor TEXT NOT NULL,
+              fields TEXT NOT NULL
             )
             """
         )

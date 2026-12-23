@@ -1,0 +1,197 @@
+"""Internal SCIM configuration store. No HTTP or authentication surface."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import time
+from dataclasses import dataclass
+from typing import Literal
+from uuid import UUID
+
+import aiosqlite
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.config import _parse_apple_scim_update_mode, settings
+
+_HISTORY_LIMIT = 500
+
+
+class ScimOptions(BaseModel):
+    """The entire allowlist for a settings form, with no credential fields."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    sync_interval: int = Field(gt=0)
+    group_id: str | None
+    update_mode: str
+    allow_username_recovery: bool
+
+    @field_validator("group_id")
+    @classmethod
+    def validate_group(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return str(UUID(value))
+
+    @field_validator("update_mode")
+    @classmethod
+    def validate_mode(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("An update mode is required")
+        return _parse_apple_scim_update_mode(value)
+
+
+_FIELDS = frozenset(ScimOptions.model_fields)
+type Source = Literal["environment", "database", "default"]
+
+
+class StaleRevision(Exception):
+    """Another writer saved changes after the form was opened."""
+
+
+class InvalidStoredSettings(Exception):
+    """Stop instead of falling back to a potentially wider sync scope."""
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    revision: int
+    values: ScimOptions
+    sources: dict[str, Source]
+
+
+@dataclass(frozen=True)
+class AuditEntry:
+    revision: int
+    changed_at: int
+    actor: str
+    fields: tuple[str, ...]
+
+
+def _resolve(revision: int, stored: dict[str, object]) -> Snapshot:
+    values: dict[str, object] = {}
+    sources: dict[str, Source] = {}
+    for field in _FIELDS:
+        name = f"APPLE_SCIM_{field.upper()}"
+        if name in os.environ:
+            sources[field] = "environment"
+        elif field in stored:
+            sources[field] = "database"
+            values[field] = stored[field]
+            continue
+        else:
+            sources[field] = "default"
+        values[field] = getattr(settings, name.lower())
+    return Snapshot(revision, ScimOptions.model_validate(values), sources)
+
+
+async def _read(db: aiosqlite.Connection) -> Snapshot:
+    rows = await db.execute_fetchall("SELECT COALESCE(MAX(revision), 0) FROM settings_audit")
+    (row,) = rows
+    revision = row[0]
+    cursor = await db.execute("SELECT key, value FROM runtime_settings WHERE key LIKE 'scim.%'")
+    stored: dict[str, object] = {}
+    try:
+        async for key, raw in cursor:
+            field = key.removeprefix("scim.")
+            if field not in _FIELDS or f"APPLE_SCIM_{field.upper()}" in os.environ:
+                continue
+            value = json.loads(raw)
+            # Reset is represented by deleting a row. JSON null is never a reset.
+            if value is None:
+                raise ValueError
+            stored[field] = value
+        return _resolve(revision, stored)
+    except ValueError, TypeError, RecursionError:
+        raise InvalidStoredSettings("Invalid SCIM configuration") from None
+
+
+async def read_settings() -> Snapshot:
+    """Read the revision and values in the same SQLite snapshot."""
+    async with aiosqlite.connect(settings.database_path) as db:
+        await db.execute("BEGIN")
+        return await _read(db)
+
+
+def preview(current: Snapshot, changes: dict[str, object]) -> Snapshot:
+    """Apply a sparse patch in memory. An explicit None resets a stored field."""
+    if not changes or changes.keys() - _FIELDS:
+        raise ValueError("Expected known SCIM fields")
+    if any(current.sources[name] == "environment" for name in changes):
+        raise PermissionError("Setting managed by deployment")
+    stored = {k: getattr(current.values, k) for k, src in current.sources.items() if src == "database"}
+    stored.update(changes)
+    try:
+        return _resolve(current.revision, {k: v for k, v in stored.items() if v is not None})
+    except ValueError:
+        raise ValueError("Invalid SCIM settings") from None
+
+
+async def _audit(db: aiosqlite.Connection, actor: str, fields: list[str], now: int) -> int:
+    key = settings.pii_pepper or settings.ssf_management_token
+    digest = hmac.new(key.encode(), b"settings-audit\0" + actor.encode(), hashlib.sha256).hexdigest()
+    rows = await db.execute_fetchall(
+        "INSERT INTO settings_audit (changed_at, actor, fields) VALUES (?, ?, ?) RETURNING revision",
+        (now, digest, json.dumps(fields)),
+    )
+    (row,) = rows
+    revision = row[0]
+    await db.execute("DELETE FROM settings_audit WHERE revision <= ?", (revision - _HISTORY_LIMIT,))
+    return revision
+
+
+async def save_settings(
+    changes: dict[str, object], *, expected_revision: int, actor: str, confirm_scope: bool = False
+) -> Snapshot:
+    """Save validated overrides and a redacted audit entry as one transaction."""
+    changes = changes.copy()
+    if not actor.strip():
+        raise ValueError("Missing operator identity")
+    async with aiosqlite.connect(settings.database_path) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        current = await _read(db)
+        if type(expected_revision) is not int or expected_revision != current.revision:
+            raise StaleRevision
+        proposed = preview(current, changes)
+        if current.values.group_id != proposed.values.group_id and confirm_scope is not True:
+            raise PermissionError("Confirm the directory scope change")
+
+        now = int(time.time())
+        fields = sorted(
+            field
+            for field in changes
+            if current.sources[field] != proposed.sources[field]
+            or getattr(current.values, field) != getattr(proposed.values, field)
+        )
+        if not fields:
+            return current
+        for field in fields:
+            key = f"scim.{field}"
+            if proposed.sources[field] == "default":
+                await db.execute("DELETE FROM runtime_settings WHERE key = ?", (key,))
+            else:
+                value = json.dumps(getattr(proposed.values, field))
+                await db.execute(
+                    "INSERT INTO runtime_settings (key, value, updated_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    (key, value, now),
+                )
+        revision = await _audit(db, actor, fields, now)
+        await db.commit()
+        return Snapshot(revision, proposed.values, proposed.sources)
+
+
+async def recent_changes() -> list[AuditEntry]:
+    """Return bounded, newest-first configuration history without setting values."""
+    async with aiosqlite.connect(settings.database_path) as db:
+        cursor = await db.execute(
+            "SELECT revision, changed_at, actor, fields FROM settings_audit ORDER BY revision DESC LIMIT ?",
+            (_HISTORY_LIMIT,),
+        )
+        return [
+            AuditEntry(revision, changed_at, actor, tuple(json.loads(fields)))
+            async for revision, changed_at, actor, fields in cursor
+        ]

@@ -98,3 +98,21 @@ Default `127.0.0.1` is correct only when nothing forwards `X-Forwarded-For` from
 | `SSF_KEYS_DIR` | `/app/keys` | RS256 private key + JWKS |
 
 Mount both volumes persistently. See [Key Management](Key-Management.md).
+
+## Admin settings storage
+
+Startup creates a `settings_audit` table alongside the existing `runtime_settings` table.
+This is preparation for the admin console. The running scheduler and sync workers still
+use deployment settings. No new endpoint, login method or environment variable is enabled.
+
+The internal store accepts only the SCIM interval, source group UUID, update mode
+and username recovery flag. A deployment variable locks its field even if the
+value matches the default. Reset removes the stored override. Changing or removing
+a group filter requires explicit confirmation. An unreadable stored filter stops
+the settings read.
+
+The database keeps the latest 500 configuration changes, with a revision, time,
+pseudonymous operator ID and changed field names. It omits values and raw identities
+even when PII logging is enabled. Keep the database in the normal protected backup
+set. Older versions ignore the added table. Avoid manual edits, which bypass
+validation, revision checks and the audit transaction.
