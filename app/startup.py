@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.config import settings
-from app.crypto import TokenDecryptionError, decrypt_token
+from app.crypto import EncryptedDataError, TokenDecryptionError, decrypt_sensitive_data, decrypt_token
 from app.security.url_validation import receiver_host_allowed, safe_hostname
 
 logger = logging.getLogger("app.startup")
@@ -35,7 +35,19 @@ def _check_scim_authorized() -> None:
 
     try:
         with closing(sqlite3.connect(settings.database_path)) as con:
-            row = con.execute("SELECT expires_at FROM apple_scim_tokens WHERE id = 1").fetchone()
+            encrypted = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='apple_scim_credentials'"
+            ).fetchone()
+            if encrypted:
+                row = con.execute("SELECT expires_at, payload FROM apple_scim_credentials WHERE id = 1").fetchone()
+                if row:
+                    try:
+                        decrypt_sensitive_data(row[1])
+                    except EncryptedDataError:
+                        logger.warning("%s Apple SCIM OAuth       unreadable grant. Check the encryption key.", _WARN)
+                        return
+            else:
+                row = con.execute("SELECT expires_at FROM apple_scim_tokens WHERE id = 1").fetchone()
     except Exception:
         row = None
 

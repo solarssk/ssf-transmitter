@@ -11,11 +11,13 @@ import asyncio
 import sqlite3
 import time
 from contextlib import closing
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
 
+from app import crypto, database, startup
 from app.scim import token as token_mod
 
 
@@ -89,9 +91,10 @@ def _reset_fake_client(monkeypatch):
 
 
 @pytest.fixture
-def db_path(tmp_path):
+async def db_path(tmp_path, monkeypatch):
     path = tmp_path / "scim.db"
-    _init_tokens_table(path)
+    monkeypatch.setattr(database, "settings", replace(database.settings, database_path=str(path)))
+    await database.init_db()
     return path
 
 
@@ -135,8 +138,8 @@ async def test_load_tokens_returns_none_when_empty(monkeypatch, db_path):
 
 
 @pytest.mark.anyio
-async def test_save_tokens_preserves_refresh_token_when_none_provided(monkeypatch, db_path):
-    """Apple does not always rotate the refresh token — a None here must not erase the stored one."""
+async def test_reauthorization_does_not_inherit_the_previous_refresh_token(monkeypatch, db_path):
+    """A separate authorization grant must replace the entire previous pair."""
     monkeypatch.setattr(token_mod, "settings", _settings(db_path))
 
     await token_mod.save_tokens("access-1", "refresh-1", 3600)
@@ -144,7 +147,7 @@ async def test_save_tokens_preserves_refresh_token_when_none_provided(monkeypatc
 
     loaded = await token_mod.load_tokens()
     assert loaded["access_token"] == "access-2"
-    assert loaded["refresh_token"] == "refresh-1"
+    assert loaded["refresh_token"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +191,7 @@ async def test_get_valid_access_token_refreshes_when_expired(monkeypatch, db_pat
 
     persisted = await token_mod.load_tokens()
     assert persisted["access_token"] == "new-token"
+    assert persisted["refresh_token"] == "refresh-1"
 
 
 @pytest.mark.anyio
@@ -382,3 +386,114 @@ async def test_refresh_error_response_not_json_does_not_crash(monkeypatch, db_pa
     result = await token_mod._refresh("refresh-1")
 
     assert result is None
+
+
+def _payload(path):
+    with closing(sqlite3.connect(path)) as con:
+        return con.execute("SELECT payload FROM apple_scim_credentials WHERE id=1").fetchone()[0]
+
+
+def _legacy(path):
+    _init_tokens_table(path)
+    with closing(sqlite3.connect(path)) as con:
+        con.execute(
+            "INSERT INTO apple_scim_tokens VALUES (1, 'sample-legacy-access', 'sample-legacy-refresh', 123, 42)"
+        )
+        con.commit()
+
+
+@pytest.mark.anyio
+async def test_migration_preserves_grant_and_timestamps_once(tmp_path, monkeypatch):
+    path = tmp_path / "legacy.db"
+    _legacy(path)
+    monkeypatch.setattr(database, "settings", replace(database.settings, database_path=str(path)))
+    monkeypatch.setattr(token_mod, "settings", _settings(path))
+    await database.init_db()
+    first = _payload(path)
+    assert first.startswith("fernet1:")
+    assert b"sample-legacy-" not in path.read_bytes()
+    await database.init_db()
+    assert _payload(path) == first
+    assert await token_mod.load_tokens() == {
+        "access_token": "sample-legacy-access",
+        "refresh_token": "sample-legacy-refresh",
+        "expires_at": 123,
+        "updated_at": 42,
+    }
+    # An older image creates an empty legacy table on rollback.
+    _init_tokens_table(path)
+    await database.init_db()
+    assert _payload(path) == first
+
+
+@pytest.mark.anyio
+async def test_failed_migration_rolls_back(tmp_path, monkeypatch):
+    path = tmp_path / "legacy.db"
+    _legacy(path)
+    monkeypatch.setattr(database, "settings", replace(database.settings, database_path=str(path)))
+
+    def fail(value):
+        raise RuntimeError("write interrupted")
+
+    monkeypatch.setattr(database, "encrypt_sensitive_data", fail)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await database.init_db()
+    with closing(sqlite3.connect(path)) as con:
+        assert con.execute("SELECT access_token FROM apple_scim_tokens").fetchone()[0] == "sample-legacy-access"
+        assert not con.execute("SELECT 1 FROM sqlite_master WHERE name='apple_scim_credentials'").fetchone()
+
+
+@pytest.mark.anyio
+async def test_wrong_key_never_refreshes_or_rewrites_grant(monkeypatch, db_path, caplog):
+    monkeypatch.setattr(token_mod, "settings", _settings(db_path))
+    monkeypatch.setattr(startup, "settings", database.settings)
+    await token_mod.save_tokens("sample-current-access", "sample-current-refresh", 3600)
+    stored = _payload(db_path)
+    assert stored.startswith("fernet1:")
+    assert b"sample-current-" not in db_path.read_bytes()
+    startup._check_scim_authorized()
+    with monkeypatch.context() as patch:
+        patch.setattr(crypto, "settings", replace(crypto.settings, ssf_token_encryption_key="different-key"))
+        startup._check_scim_authorized()
+        assert "unreadable grant" in caplog.text
+        assert await token_mod.get_valid_access_token() is None
+        assert not FakeAsyncClient.requests
+        assert _payload(db_path) == stored
+    assert (await token_mod.load_tokens())["access_token"] == "sample-current-access"
+    assert "sample-current-" not in caplog.text
+    assert stored not in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("encrypted", [False, True])
+async def test_bad_record_cannot_be_used_as_a_token(monkeypatch, db_path, encrypted):
+    payload = crypto.encrypt_sensitive_data("[]") if encrypted else "plaintext"
+    monkeypatch.setattr(token_mod, "settings", _settings(db_path))
+    with closing(sqlite3.connect(db_path)) as con:
+        con.execute("INSERT INTO apple_scim_credentials VALUES (1, ?, 0, 0)", (payload,))
+        con.commit()
+    assert await token_mod.get_valid_access_token() is None
+    assert not FakeAsyncClient.requests
+    assert _payload(db_path) == payload
+
+
+@pytest.mark.anyio
+async def test_bad_rotation_keeps_working_grant(monkeypatch, db_path):
+    monkeypatch.setattr(token_mod, "settings", _settings(db_path))
+    await token_mod.save_tokens("old", "refresh", 60)
+    original = _payload(db_path)
+    monkeypatch.setattr(FakeAsyncClient, "response", FakeResponse(200, {"access_token": "new", "refresh_token": 123}))
+    assert await token_mod._refresh("refresh") is None
+    assert _payload(db_path) == original
+
+
+@pytest.mark.anyio
+async def test_empty_store_and_invalid_storage_type(monkeypatch, db_path, caplog):
+    monkeypatch.setattr(token_mod, "settings", _settings(db_path))
+    monkeypatch.setattr(startup, "settings", database.settings)
+    startup._check_scim_authorized()
+    assert "not authorized" in caplog.text
+    with closing(sqlite3.connect(db_path)) as con:
+        con.execute("INSERT INTO apple_scim_credentials VALUES (1, ?, 0, 0)", (b"invalid",))
+        con.commit()
+    assert await token_mod.load_tokens() is None

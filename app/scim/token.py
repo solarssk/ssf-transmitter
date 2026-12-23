@@ -12,6 +12,7 @@ and visit /apple-scim/authorize once more.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 
@@ -20,6 +21,8 @@ import httpx
 
 from app.alerts import send_alert
 from app.config import settings
+from app.crypto import EncryptedDataError, decrypt_sensitive_data
+from app.database import write_apple_credentials
 from app.scim.coordination import token_lock
 from app.security.http_logging import json_key_summary, response_metadata
 
@@ -34,18 +37,7 @@ async def save_tokens(access_token: str, refresh_token: str | None, expires_in: 
     safety_margin = min(60, max(expires_in // 2, 0))
     expires_at = now + expires_in - safety_margin
     async with aiosqlite.connect(settings.database_path) as db:
-        await db.execute(
-            """
-            INSERT INTO apple_scim_tokens (id, access_token, refresh_token, expires_at, updated_at)
-            VALUES (1, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-              access_token = excluded.access_token,
-              refresh_token = COALESCE(excluded.refresh_token, refresh_token),
-              expires_at    = excluded.expires_at,
-              updated_at    = excluded.updated_at
-            """,
-            (access_token, refresh_token, expires_at, now),
-        )
+        await write_apple_credentials(db, access_token, refresh_token, expires_at, now)
         await db.commit()
     logger.info("Apple SCIM tokens saved expires_at=%s", expires_at)
 
@@ -54,11 +46,38 @@ async def load_tokens() -> dict | None:
     """Return stored tokens as a dict, or None if none have been saved yet."""
     async with aiosqlite.connect(settings.database_path) as db:
         db.row_factory = aiosqlite.Row
-        cursor = await db.execute("SELECT * FROM apple_scim_tokens WHERE id = 1")
+        cursor = await db.execute("SELECT payload, expires_at, updated_at FROM apple_scim_credentials WHERE id = 1")
         row = await cursor.fetchone()
     if row is None:
         return None
-    return dict(row)
+    try:
+        if not isinstance(row["payload"], str):
+            raise ValueError
+        grant = json.loads(decrypt_sensitive_data(row["payload"]))
+        if not valid_grant(grant):
+            raise ValueError
+    except EncryptedDataError, ValueError, RecursionError:
+        logger.warning("Apple SCIM: stored grant unreadable. Restore the encryption key or reauthorize.")
+        return None
+    return {
+        "access_token": grant["access_token"],
+        "refresh_token": grant.get("refresh_token"),
+        "expires_at": row["expires_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def valid_grant(data: object) -> bool:
+    """Reject malformed responses before they can replace working credentials."""
+    if not isinstance(data, dict):
+        return False
+    access = data.get("access_token")
+    refresh = data.get("refresh_token")
+    return (
+        isinstance(access, str)
+        and bool(access.strip())
+        and (refresh is None or (isinstance(refresh, str) and bool(refresh.strip())))
+    )
 
 
 async def get_valid_access_token() -> str | None:
@@ -121,13 +140,13 @@ async def _refresh(refresh_token: str | None) -> str | None:
         logger.error("Apple SCIM: token refresh response is not valid JSON response=%s", response_metadata(resp))
         return None
 
-    access_token = data.get("access_token")
-    new_refresh = data.get("refresh_token")  # Apple may rotate the refresh token
-    raw_expires = data.get("expires_in")
-
-    if not access_token or not isinstance(access_token, str):
+    if not valid_grant(data):
         logger.error("Apple SCIM: token refresh response missing access_token %s", json_key_summary(data))
         return None
+    access_token = data["access_token"]
+    # Only a refresh grant may retain a refresh token from a previous response.
+    new_refresh = data.get("refresh_token") or refresh_token
+    raw_expires = data.get("expires_in")
     try:
         expires_in = int(raw_expires)
         if expires_in <= 0:

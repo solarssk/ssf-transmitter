@@ -63,6 +63,7 @@ This document covers the threat model, trust boundaries, and security properties
 | Receiver endpoint URL | SQLite (`/app/data/ssf.db`) | Not secret; validated against SSRF blocklist |
 | Receiver bearer token | SQLite (`/app/data/ssf.db`) | Encrypted at rest (Fernet); key from `SSF_TOKEN_ENCRYPTION_KEY` or derived from `SSF_MANAGEMENT_TOKEN` |
 | Queued signed SETs (including subject email) | SQLite (`/app/data/ssf.db`) until delivered or discarded | Encrypted at rest with the same Fernet key; status endpoint exposes counts only |
+| Apple SCIM OAuth access and refresh tokens | SQLite | Single Fernet-encrypted grant using the receiver encryption key source |
 | Management token | Environment variable only | Never written to disk or logged |
 | Webhook bearer token (`SSF_WEBHOOK_TOKEN`) | Environment variable only | Never written to disk or logged |
 | Webhook HMAC secret (`SSF_WEBHOOK_SECRET`) | Environment variable only | Never written to disk or logged (legacy mode only) |
@@ -102,7 +103,7 @@ This document covers the threat model, trust boundaries, and security properties
 - All management endpoints require `Authorization: Bearer <SSF_MANAGEMENT_TOKEN>`.
 - Token comparison is constant-time (`hmac.compare_digest`).
 - Token minimum length is 32 characters, enforced at startup.
-- Strict Pydantic models on all management inputs: extra fields rejected, event URIs validated against an allowlist, delivery method validated against an allowlist.
+- Strict Pydantic models on all management inputs: extra fields rejected, effective event delivery restricted to supported URIs, delivery method validated against an allowlist.
 
 ### Receiver token exposure
 

@@ -648,3 +648,16 @@ def test_sync_reports_incomplete_outcomes(client, monkeypatch, result, expected)
     assert response.json()["skipped"] == result.skipped
     assert response.json()["stopped_reason"] == result.stopped_reason
     assert response.json()["retry_after_seconds"] == result.retry_after_seconds
+
+
+def test_callback_non_json_grant_is_rejected(client, monkeypatch):
+    class InvalidGrant(FakeTokenResponse):
+        def json(self):
+            raise ValueError("untrusted response")
+
+    monkeypatch.setattr(scim_routes, "settings", _configured_settings())
+    scim_routes._add_state("bad-response")
+    monkeypatch.setattr(FakeAsyncClient, "response", InvalidGrant(200))
+    response = client.get("/apple-scim/callback", params={"state": "bad-response", "code": "sample"})
+    assert response.status_code == 502
+    assert "untrusted response" not in response.text
