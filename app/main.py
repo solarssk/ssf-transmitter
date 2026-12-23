@@ -22,6 +22,7 @@ from app.config import configure_logging, settings
 from app.crypto import ensure_keys
 from app.database import init_db
 from app.events.outbox import delivery_loop
+from app.history import track_sync
 from app.rate_limit import limiter
 from app.routes import apple_scim, jwks, root, streams, verification, webhook, wellknown
 from app.runtime_settings import InvalidStoredSettings, directory_sync, read_settings
@@ -75,7 +76,7 @@ async def _run_scheduled_apple_scim_sync() -> None:
 
     logger.info("Apple SCIM: starting scheduled sync")
     try:
-        async with directory_sync(wait=True):
+        async with track_sync("scheduled") as run, directory_sync(wait=True):
             token = await get_valid_access_token()
             if not token:
                 logger.warning("Apple SCIM: skipping sync — no valid token; visit /apple-scim/authorize")
@@ -84,9 +85,11 @@ async def _run_scheduled_apple_scim_sync() -> None:
                     message="Apple SCIM sync skipped — no valid token. Visit /apple-scim/authorize to re-authorize",
                 )
                 return
+            run.stage = "source_directory"
             users = await get_users()
             if users is not None:
-                await sync_users(token, users)
+                run.stage = "reconciliation"
+                run.result = await sync_users(token, users)
     except InvalidStoredSettings:
         logger.warning("Apple SCIM: scheduled sync skipped due to invalid or unavailable settings")
     except AppleUserListError:

@@ -125,3 +125,23 @@ pseudonymous operator ID and changed field names. It omits values and raw identi
 even when PII logging is enabled. Keep the database in the normal protected backup
 set. Older versions ignore the added table. Avoid manual edits, which bypass
 validation, revision checks and the audit transaction.
+
+## Operation history
+
+Startup adds `operation_history` to the same SQLite database. No configuration
+change or manual migration is required. Older binaries ignore this table.
+Keep the existing [Apple credential rollback precautions](Key-Management.md#apple-scim-credentials).
+
+The service keeps the latest 500 SCIM runs and 500 queued SET outcomes separately,
+ordered by insertion with a UTC completion timestamp. Manual, scheduled and
+post-authorization syncs record aggregate counters, status and a fixed reason
+or failure stage. Each queued delivery records success, retry, block or cancellation
+when the worker detects a changed stream. A retry followed by success counts as
+two outcomes. A paused queue check, a busy sync request and a cancelled sync
+do not count. This history does not count unique events or include verification SETs.
+
+History excludes account identifiers, URLs, credentials, payloads and exception
+text, even with PII logging enabled. It is internal and adds no HTTP routes.
+Unlike the configuration audit, recording an outcome is best effort. A crash or
+a database write failure can leave a gap. Check the outbox for pending work
+before retrying a delivery.

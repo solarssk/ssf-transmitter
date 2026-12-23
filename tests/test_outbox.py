@@ -8,6 +8,7 @@ import pytest
 
 import app.crypto as crypto
 import app.database as database
+from app import history
 from app.database import Stream, StreamChangedError
 from app.events import outbox
 from app.events.mapper import CREDENTIAL_CHANGE, SESSION_REVOKED, MappedEvent
@@ -133,6 +134,11 @@ async def test_outbox_retries_failures_and_removes_successful_delivery(queued_st
     status = await database.get_outbox_status()
     assert status["pending"] == 0
     assert status["stored"] == 0
+    await database.init_db()
+    assert [outcome for _, outcome in await history.recent_deliveries()] == [
+        history.Delivery.DELIVERED,
+        history.Delivery.RETRY_FAILED,
+    ]
 
 
 @pytest.mark.anyio
@@ -472,6 +478,7 @@ async def test_paused_stream_holds_queue_and_resume_makes_it_due(queued_stream, 
     monkeypatch.setattr(outbox, "push_signed_set", fake_push_signed_set)
     await outbox.deliver_pending()
     assert attempted == []
+    assert await history.recent_deliveries() == []
     assert (await database.get_outbox_status())["pending"] == 1
 
     await database.update_stream({"status": "enabled"})
@@ -640,6 +647,10 @@ async def test_receiver_rejection_blocks_until_operator_requeues(queued_stream, 
     assert await outbox.deliver_pending() == 1
     assert (await database.get_outbox_status())["stored"] == 0
     assert push.await_args_list[0] == push.await_args_list[1]
+    assert [outcome for _, outcome in await history.recent_deliveries()] == [
+        history.Delivery.DELIVERED,
+        history.Delivery.BLOCKED_RECEIVER,
+    ]
 
 
 @pytest.mark.anyio
@@ -668,3 +679,17 @@ async def test_stale_writes_cannot_replace_stream_or_discard_queue(queued_stream
     assert (await database.get_outbox_status())["pending"] == 1
     await database.update_stream({"status": "disabled"}, expected_id=stream.stream_id)
     assert (await database.get_outbox_status())["pending"] == 0
+
+
+@pytest.mark.anyio
+async def test_history_failure_cannot_resend_an_accepted_set(queued_stream, monkeypatch, caplog):
+    path, stream = queued_stream
+    await _enqueue(stream)
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(outbox, "push_signed_set", push)
+    async with aiosqlite.connect(path) as db:
+        await db.execute("DROP TABLE operation_history")
+    assert await outbox.deliver_pending() == 1
+    assert await outbox.deliver_pending() == 0
+    push.assert_awaited_once()
+    assert "Could not save SET delivery history" in caplog.text

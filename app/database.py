@@ -265,6 +265,17 @@ async def init_db() -> None:
         )
         await db.execute(
             """
+            CREATE TABLE IF NOT EXISTS operation_history (
+              id INTEGER PRIMARY KEY,
+              kind TEXT NOT NULL CHECK (kind IN ('delivery', 'sync')),
+              finished_at INTEGER NOT NULL,
+              outcome TEXT NOT NULL
+            )
+            """
+        )
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_history_kind_id ON operation_history(kind, id)")
+        await db.execute(
+            """
             CREATE TABLE IF NOT EXISTS set_outbox (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               stream_id TEXT NOT NULL,

@@ -25,6 +25,7 @@ from app.database import (
 )
 from app.events.mapper import MappedEvent
 from app.events.pusher import ReceiverRejectedSET, push_signed_set
+from app.history import Delivery, record_delivery
 
 logger = logging.getLogger(__name__)
 
@@ -103,25 +104,25 @@ async def _retry(item: OutboxItem, reason: str) -> None:
     )
 
 
-async def _deliver_item(item: OutboxItem) -> None:
+async def _deliver_item(item: OutboxItem) -> Delivery | None:
     """Validate and deliver one queued SET or record why it cannot be sent."""
     try:
         payload = decrypt_outbox_payload(item)
     except EncryptedDataError:
         await block_outbox_item(item.id, "payload_decryption_failed")
         logger.exception("Blocked queued SET with unreadable payload item_id=%s stream_id=%s", item.id, item.stream_id)
-        return
+        return Delivery.BLOCKED_DECRYPTION
 
     if not _valid_payload(payload):
         await block_outbox_item(item.id, "payload_invalid")
         logger.error("Blocked queued SET with invalid payload item_id=%s stream_id=%s", item.id, item.stream_id)
-        return
+        return Delivery.BLOCKED_INVALID
 
     stream = await get_stream_by_id(item.stream_id)
     if stream is None or not _payload_matches_stream(payload, stream):
         await cancel_outbox_item(item.id)
         logger.warning("Cancelled queued SET for changed stream item_id=%s stream_id=%s", item.id, item.stream_id)
-        return
+        return Delivery.CANCELLED
     if stream.status != "enabled":
         await retry_outbox_item(
             item.id,
@@ -129,7 +130,7 @@ async def _deliver_item(item: OutboxItem) -> None:
             int(time.time()) + _PAUSED_RECHECK_SECONDS,
             "stream_paused",
         )
-        return
+        return None
 
     try:
         delivered = await asyncio.wait_for(
@@ -144,20 +145,21 @@ async def _deliver_item(item: OutboxItem) -> None:
             item.stream_id,
             exc,
         )
-        return
+        return Delivery.BLOCKED_RECEIVER
     except TimeoutError:
         logger.warning("Queued SET delivery timed out item_id=%s stream_id=%s", item.id, item.stream_id)
         await _retry(item, "delivery_timeout")
-        return
+        return Delivery.RETRY_TIMEOUT
     except Exception:
         logger.exception("Unexpected queued SET delivery error item_id=%s stream_id=%s", item.id, item.stream_id)
         await _retry(item, "delivery_error")
-        return
+        return Delivery.RETRY_ERROR
 
     if delivered:
         await complete_outbox_item(item.id)
-    else:
-        await _retry(item, "delivery_failed")
+        return Delivery.DELIVERED
+    await _retry(item, "delivery_failed")
+    return Delivery.RETRY_FAILED
 
 
 async def deliver_pending(*, stop: asyncio.Event | None = None) -> int:
@@ -173,8 +175,10 @@ async def deliver_pending(*, stop: asyncio.Event | None = None) -> int:
             current = await get_due_outbox_item(item.id)
             if current is None:
                 continue
-            await _deliver_item(current)
+            outcome = await _deliver_item(current)
             attempted += 1
+        if outcome is not None:
+            await record_delivery(outcome)
     return attempted
 
 
