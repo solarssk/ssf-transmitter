@@ -11,9 +11,9 @@ SSF Transmitter receives an Authentik webhook, maps it to an SSF Security Event 
 queues the signed SET in encrypted SQLite storage until it can be delivered to one configured
 receiver (typically Apple Business Manager). Optionally, it also syncs a user directory from
 Authentik to Apple via SCIM.
-It has no admin UI and no end-user-facing surface. The only "users" of the personal data it
-handles are the identity provider (Authentik) on one side and the receiver on the other, both
-chosen and operated by whoever deploys this service.
+The optional [operator console](../Admin-OIDC.md) shows service status and
+aggregate delivery and sync results. Administrators can also manage directory
+settings and start Apple authorization.
 
 ## Data processed
 
@@ -57,6 +57,12 @@ determination belongs to the operator, not this document.
   [SECURITY.md](../../SECURITY.md)'s "Deployment requirements").
 
 ## Retention
+
+The console keeps OIDC sessions in worker memory for up to 30 minutes. SQLite
+retains the latest 500 settings changes with field names, timestamps and a
+pseudonymous actor. It retains up to 500 sync results and 500 delivery results
+without user records or event payloads. The browser stores the selected theme
+locally when storage is available.
 
 Signed SETs in the durable outbox contain the event subject email and are encrypted at rest using
 the same configured Fernet key as receiver tokens. A successfully delivered item is removed from

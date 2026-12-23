@@ -55,6 +55,8 @@ async def test_latest_attempts_do_not_overwrite_last_success(scim_settings_db):
     assert data.last_sync_at == 155
     assert data.last_complete_at == 130
     assert data.last_sync.skipped == 4
+    assert data.deliveries == [(140, "retry_timeout"), (120, "delivered")]
+    assert [(stamp, run.status) for stamp, run in data.syncs] == [(155, "partial"), (130, "ok")]
     assert data.next_sync_at == 400
     async with aiosqlite.connect(scim_settings_db) as db:
         await db.execute("UPDATE streams SET status='paused'")

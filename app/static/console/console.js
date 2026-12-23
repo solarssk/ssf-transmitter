@@ -1,178 +1,411 @@
 "use strict";
 
-const byId = id => document.getElementById(id);
-const menu = byId("menu");
-const theme = byId("theme");
-const refresh = byId("refresh");
-const notice = byId("notice");
-const snapshot = byId("snapshot");
-const navigation = byId("navigation");
+const el = id => document.getElementById(id);
+const text = (id, value) => { el(id).textContent = value; };
+const workspace = el("workspace");
+const admin = workspace.dataset.admin === "true";
+const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+const review = el("review");
+const editor = el("editor");
+const theme = el("theme");
+let snapshot;
+let settings;
+let loadingSettings = false;
+let needsReload = false;
+let saving = false;
+let expired = false;
+let staleTimer;
 
-function setMenu(open) {
-  menu.closest("header").classList.toggle("open", open);
-  menu.setAttribute("aria-expanded", String(open));
+function setTheme(dark) {
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  theme.setAttribute("aria-pressed", String(dark));
+  theme.title = dark ? "Switch to light mode" : "Switch to dark mode";
 }
-menu.onclick = () => setMenu(menu.getAttribute("aria-expanded") !== "true");
-document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
-    setMenu(false);
-    menu.focus();
-  }
-});
-navigation.onclick = event => {
-  if (event.target.closest("a")) setMenu(false);
+setTheme(document.documentElement.dataset.theme === "dark");
+theme.onclick = () => {
+  setTheme(theme.getAttribute("aria-pressed") !== "true");
+  try { localStorage.setItem("ssf.theme", document.documentElement.dataset.theme); } catch {}
 };
-function markSection() {
-  const section = location.hash || "#overview";
-  for (const link of navigation.querySelectorAll("a")) {
-    if (link.hash === section) link.setAttribute("aria-current", "location");
-    else link.removeAttribute("aria-current");
+
+function selectTab(name) {
+  const active = tabs.find(tab => tab.getAttribute("aria-controls") === name) || tabs[0];
+  for (const tab of tabs) {
+    const selected = tab === active;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    el(tab.getAttribute("aria-controls")).hidden = !selected;
   }
-  if (section === "#recovery") byId("recovery").open = true;
+  text("title", active.textContent.trim());
+  if (!el("directory").hidden && admin && !settings && !expired && snapshot) loadSettings();
 }
-window.addEventListener("hashchange", markSection);
-markSection();
-
-function setDark(enabled) {
-  document.documentElement.dataset.theme = enabled ? "dark" : "light";
-  theme.setAttribute("aria-pressed", String(enabled));
+for (const [index, tab] of tabs.entries()) {
+  tab.onclick = () => {
+    const name = tab.getAttribute("aria-controls");
+    selectTab(name);
+    if (location.hash !== "#" + name) {
+      try { history.replaceState(null, "", "#" + name); } catch { location.hash = name; }
+    }
+  };
+  tab.onkeydown = event => {
+    const keys = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1};
+    if (!Object.hasOwn(keys, event.key)) return;
+    event.preventDefault();
+    const target = tabs[(keys[event.key] + tabs.length) % tabs.length];
+    target.focus();
+    target.click();
+  };
 }
-setDark(matchMedia("(prefers-color-scheme: dark)").matches);
-theme.onclick = () => setDark(theme.getAttribute("aria-pressed") !== "true");
-
-function show(id, text, tone = "") {
-  const element = byId(id);
-  element.textContent = text;
-  element.className = tone;
+window.addEventListener("hashchange", () => selectTab(location.hash.slice(1)));
+for (const link of document.querySelectorAll('.status-row a[href^="#"]')) {
+  link.onclick = event => {
+    event.preventDefault();
+    const target = el("tab-" + link.hash.slice(1));
+    target.click();
+    target.focus();
+  };
 }
 
-for (const link of [byId("attention"), byId("queue-link")]) {
-  link.addEventListener("click", () => {
-    if (link.hash === "#recovery") byId("recovery").open = true;
-  });
+function endSession() {
+  expired = true;
+  clearTimeout(staleTimer);
+  if (review.open) review.close();
+  el("snapshot").hidden = el("refresh").hidden = el("logout").hidden = true;
+  el("notice").hidden = document.querySelector(".tabs").hidden = true;
+  el("login").hidden = false;
+  text("title", "Session ended");
+  text("freshness", "");
 }
-const timeFormat = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
-const date = (timestamp, fallback = "No record") =>
-  timestamp === null ? fallback : timeFormat.format(timestamp * 1000);
 
+async function request(endpoint, changes) {
+  const options = {cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12000)};
+  if (changes) {
+    options.method = "PATCH";
+    options.headers = {"Content-Type": "application/json", "X-CSRF-Token": el("logout").elements.csrf.value};
+    options.body = JSON.stringify(changes);
+  }
+  const response = await fetch(workspace.dataset[endpoint], options);
+  if (response.status === 401) endSession();
+  if (!response.ok) throw Object.assign(new Error(), {status: response.status});
+  return response.json();
+}
+
+const timestamp = new Intl.DateTimeFormat(undefined, {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit"});
+const clock = new Intl.DateTimeFormat(undefined, {hour:"2-digit", minute:"2-digit"});
+const date = (value, fallback = "No record") => value == null ? fallback : timestamp.format(value * 1000);
 function age(seconds) {
   if (seconds < 60) return "< 1 min";
   if (seconds < 3600) return Math.floor(seconds / 60) + " min";
   if (seconds < 86400) return Math.floor(seconds / 3600) + " h";
   return Math.floor(seconds / 86400) + " d";
 }
-
-const deliveryLabels = {
-  delivered: "Accepted", cancelled: "Cancelled", blocked_decryption: "Blocked · encryption key",
-  blocked_invalid: "Blocked · invalid event", blocked_receiver: "Blocked · receiver",
-  retry_timeout: "Retry · timeout", retry_error: "Retry · error", retry_failed: "Retry · failed"
+function badge(node, label, tone = "") {
+  node.className = "badge " + tone;
+  node.textContent = label;
+}
+const outcomes = {
+  delivered:"Accepted", cancelled:"Cancelled", blocked_decryption:"Blocked · key",
+  blocked_invalid:"Blocked · invalid event", blocked_receiver:"Blocked · receiver",
+  retry_timeout:"Retry · timeout", retry_error:"Retry · error", retry_failed:"Retry · failed",
+  ok:"Complete", partial:"Partial", failed:"Failed"
 };
 
-function showStream(data) {
-  const states = {
-    enabled: ["Enabled", "Registration is active. Check the last receipt separately to confirm delivery."],
-    paused: ["Paused", "Existing pending events are on hold. Check the receiver credentials before resuming."],
-    disabled: ["Disabled", "Review the stream configuration with the receiver before enabling delivery."],
-    null: ["Not registered", "Use the discovery document to configure the receiver. Refresh after registration."]
-  };
-  const [label, help] = states[data.stream];
-  const tone = data.stream === "enabled" ? "ok" : "warn";
-  show("state", label, tone);
-  show("registration", label, tone);
-  show("stream-help", help);
-  show("outcome", deliveryLabels[data.last_delivery] || "No attempts");
-  show("attempted", date(data.last_delivery_at));
-  show("accepted", date(data.last_accepted_at));
-  show("pending", data.pending + " pending");
-  show("blocked", String(data.blocked), data.blocked ? "warn" : "");
-  show("oldest", data.oldest_pending_at === null ? "None" : age(data.observed_at - data.oldest_pending_at));
-  const due = data.next_retry_at;
-  show("retry", due !== null && due <= data.observed_at ? "Due now" : date(due, "None scheduled"));
-  const used = data.pending + data.blocked;
-  show("queue", used + " of " + data.capacity + " queue slots used. Blocked events require manual recovery.");
-  const attention = byId("attention");
-  attention.hidden = false;
-  if (data.blocked || used >= data.capacity) {
-    attention.href = "#recovery";
-    attention.textContent = (used >= data.capacity ? "Queue full." : "Blocked deliveries.") + " Review recovery steps →";
-  } else if (data.stream !== "enabled") {
-    attention.href = "#setup";
-    attention.textContent = data.stream ? "Delivery is inactive. Check the stream →" : "Get started with receiver setup →";
-  } else {
-    attention.hidden = true;
+function showHistory(id, entries, empty) {
+  const list = el(id);
+  list.replaceChildren();
+  if (!entries.length) {
+    const row = document.createElement("li");
+    row.className = "empty";
+    row.textContent = empty;
+    list.append(row);
   }
-}
-
-function showDirectory(data) {
-  const run = data.last_sync;
-  const labels = {ok: "Complete", partial: "Partial", failed: "Failed"};
-  const result = run ? labels[run.status] : "No runs";
-  const enabled = data.scim_enabled;
-  const stored = data.apple_grant_stored;
-  const status = !enabled ? "Off" : !stored ? "Authorization needed" : result;
-  show("sync", status, !enabled ? "" : stored && run?.status === "ok" ? "ok" : "warn");
-  show("ran", date(data.last_sync_at));
-  show("complete", date(data.last_complete_at));
-  show("next", date(data.next_sync_at, "None scheduled"));
-  let grant = "Configure Apple and Authentik credentials in the deployment to enable directory sync.";
-  if (enabled) {
-    grant = stored ? "Apple authorization is stored. Check the latest run to verify sync." : "No Apple authorization stored.";
-    grant += byId("apple").querySelector("form") ?
-      " Authorizing starts a sync and may change Apple accounts. Check the group scope first." :
-      " Only an administrator can authorize Apple.";
-  }
-  show("grant", grant);
-  show("result", run ? "Last run: " + result + " · " + run.created + " created · " + run.updated +
-    " updated · " + run.skipped + " skipped · " + run.conflicts + " conflicts · " + run.errors + " errors" : "");
-}
-
-let staleTimer;
-let loading = false;
-async function load() {
-  if (loading) return;
-  loading = true;
-  refresh.disabled = true;
-  notice.hidden = true;
-  clearTimeout(staleTimer);
-  show("freshness", "Loading service data…");
-  try {
-    const response = await fetch(byId("overview").dataset.endpoint, {
-      cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000)
-    });
-    if (response.status === 401 || response.status === 403) {
-      snapshot.hidden = true;
-      refresh.hidden = true;
-      document.querySelector(".account form").hidden = true;
-      byId("login").hidden = false;
-      show("freshness", "Your session ended. Sign in to continue.");
-      return;
+  for (const [stamp, item] of entries) {
+    const row = document.createElement("li");
+    const status = document.createElement("span");
+    const detail = document.createElement("span");
+    const when = document.createElement("time");
+    const result = item.status || item;
+    const good = result === "ok" || result === "delivered";
+    badge(status, outcomes[result], good ? "good" : result === "cancelled" ? "" : "warn");
+    detail.textContent = item.status ? "Directory sync" : "Event delivery";
+    if (id === "runs") {
+      detail.textContent = [item.created + " created", item.updated + " updated", item.skipped + " skipped",
+        item.conflicts + " conflicts", item.errors + " errors"].join(" · ");
     }
-    if (!response.ok) throw new Error();
-    const data = await response.json();
-    showStream(data);
-    showDirectory(data);
-    const stamp = date(data.observed_at);
-    show("freshness", "Updated " + stamp);
-    staleTimer = setTimeout(() => show("freshness", "Out of date · Last updated " + stamp, "warn"), 60000);
-    refresh.textContent = "Refresh";
-    const first = snapshot.hidden;
-    snapshot.hidden = false;
-    if (first && location.hash) {
-      const target = byId(location.hash.slice(1));
-      if (target && snapshot.contains(target)) target.scrollIntoView();
+    when.dateTime = new Date(stamp * 1000).toISOString();
+    when.textContent = date(stamp);
+    row.append(detail, status, when);
+    list.append(row);
+  }
+}
+
+function showData(data) {
+  const enabled = data.stream === "enabled";
+  const states = {enabled:"Enabled", paused:"Paused", disabled:"Disabled", null:"Not registered"};
+  badge(el("state"), states[data.stream], enabled ? "good" : "warn");
+  text("stream-help", !data.stream ? "Register your receiver using the discovery document." :
+    enabled ? "Last receipt · " + date(data.last_accepted_at, "None yet") :
+    data.stream === "paused" ? "Pending deliveries are on hold." : "Event delivery is disabled.");
+  const used = data.pending + data.blocked;
+  const full = used >= data.capacity;
+  badge(el("queue-state"), full ? "Queue full" : data.blocked ? "Needs attention" : used ? "Pending" : "Empty",
+    full || data.blocked ? "warn" : "");
+  text("queue-help", data.pending + " pending · " + data.blocked + " blocked");
+  text("pending", data.pending);
+  text("blocked", data.blocked);
+  el("blocked").classList.toggle("warn", !!data.blocked);
+  text("oldest", data.oldest_pending_at === null ? "None" : age(data.observed_at - data.oldest_pending_at));
+  const due = data.next_retry_at;
+  text("retry", due !== null && due <= data.observed_at ? "Due now" : date(due, "None scheduled"));
+  text("capacity", used.toLocaleString() + " of " + data.capacity.toLocaleString() + " queue slots used");
+  text("accepted", "Last confirmed receipt across all streams · " + date(data.last_accepted_at, "None yet"));
+  const run = data.last_sync;
+  const stored = data.apple_grant_stored;
+  const ready = data.scim_enabled;
+  const grant = !ready ? "Not configured" : stored ? "Authorization stored" : "Authorization required";
+  badge(el("grant"), grant, !ready ? "" : stored ? "good" : "warn");
+  badge(el("sync"), ready && stored ? (run ? outcomes[run.status] : "No runs") : grant,
+    !ready ? "" : stored && run?.status === "ok" ? "good" : "warn");
+  text("sync-help", "Last sync · " + date(data.last_sync_at, "None yet"));
+  text("open-directory", admin ? "Manage sync" : "View sync");
+  text("ran", date(data.last_sync_at));
+  text("complete", date(data.last_complete_at));
+  text("next", date(data.next_sync_at, "Not scheduled"));
+  const help = !ready ? "Set the Apple and Authentik credentials in the deployment to enable sync." :
+    !admin ? "Only administrators can change this connection." :
+    !stored ? "Check the user scope first. SSF starts a sync after authorization." :
+    run?.reason === "authorization_failed" ? "Apple rejected the last sync. Check authorization." : "";
+  text("connection-help", help);
+  el("connection-help").hidden = !help;
+  if (el("authorize")) {
+    text("authorize", stored ? "Reauthorize Apple SCIM" : "Authorize Apple SCIM");
+    el("authorize").classList.toggle("primary", !stored);
+  }
+  showHistory("attempts", data.deliveries, "No delivery attempts recorded.");
+  showHistory("runs", data.syncs, "No completed sync runs yet.");
+  const recent = [...data.syncs, ...data.deliveries].sort((a,b) => b[0] - a[0]).slice(0, 5);
+  showHistory("activity", recent, "Activity will appear after the first delivery or sync.");
+}
+
+async function refresh() {
+  if (expired || el("refresh").disabled) return;
+  el("refresh").disabled = true;
+  el("notice").hidden = true;
+  clearTimeout(staleTimer);
+  text("freshness", "Refreshing…");
+  try {
+    const data = await request("overview");
+    if (expired) return;
+    showData(data);
+    const first = !snapshot;
+    snapshot = data;
+    el("snapshot").hidden = false;
+    text("freshness", "Updated " + clock.format(data.observed_at * 1000));
+    staleTimer = setTimeout(() => text("freshness", "Out of date"), 60000);
+    const setup = first && admin && !location.hash && data.scim_enabled && !data.apple_grant_stored;
+    if (setup && el("tab-overview").getAttribute("aria-selected") === "true") {
+      selectTab("directory");
+    } else if (admin && !el("directory").hidden && !dirty() && !saving && !review.open) {
+      loadSettings();
     }
   } catch {
-    show("freshness", snapshot.hidden ? "Service data unavailable" : "Previous snapshot · Out of date", "warn");
-    notice.textContent = "Could not load current service data. Try again shortly.";
-    notice.hidden = false;
-    refresh.textContent = "Retry";
+    if (expired) return;
+    text("freshness", snapshot ? "Out of date" : "Unavailable");
+    text("notice", "Could not load service data. Use Refresh to try again.");
+    el("notice").hidden = false;
   } finally {
-    refresh.disabled = false;
-    loading = false;
+    el("refresh").disabled = false;
   }
 }
-refresh.onclick = load;
-window.addEventListener("pageshow", event => {
-  if (event.persisted) location.reload();
+el("refresh").onclick = refresh;
+
+const labels = {
+  group_id:"Users to sync", sync_interval:"Interval", update_mode:"Account updates",
+  allow_username_recovery:"Link by username"
+};
+const recovery = el("allow_username_recovery");
+const scope = el("scope");
+const group = el("group_id");
+const interval = el("sync_interval");
+const unit = el("unit");
+const mode = el("update_mode");
+const hints = {
+  patch_all:"Send only changed fields to Apple.",
+  replace_all:"A full profile update can overwrite additional email addresses.",
+  username_only:"Other differences will remain unresolved.",
+  emails_only:"Other differences will remain unresolved.",
+  external_id_only:"Other differences will remain unresolved."
+};
+function changes() {
+  if (!settings) return {};
+  const values = {
+    group_id: scope.value === "all" ? null : group.value.trim().toLowerCase(),
+    sync_interval: Number(interval.value) * Number(unit.value),
+    update_mode: mode.value,
+    allow_username_recovery: recovery.checked
+  };
+  return Object.fromEntries(Object.entries(values).filter(([field, value]) =>
+    settings.sources[field] !== "environment" && settings.values[field] !== value));
+}
+function dirty() { return Object.keys(changes()).length > 0; }
+
+function updateForm() {
+  const hasGroup = scope.value === "group";
+  el("group").hidden = !hasGroup;
+  group.required = hasGroup;
+  group.disabled = !hasGroup || scope.disabled;
+  interval.max = Math.floor(2147483647 / Number(unit.value));
+  text("mode-hint", hints[mode.value]);
+  const edited = dirty();
+  el("discard").hidden = !edited;
+  el("save").disabled = saving || loadingSettings || needsReload || !edited;
+  if (el("authorize")) {
+    el("authorize").disabled = edited || saving || loadingSettings || !settings || needsReload;
+    el("authorize").title = edited ? "Save or discard changes before authorizing" : "";
+  }
+  text("save-status", edited ? "Unsaved changes" : "");
+}
+
+function populate(data) {
+  needsReload = false;
+  settings = data;
+  const values = data.values;
+  scope.value = values.group_id ? "group" : "all";
+  group.value = values.group_id || "";
+  const seconds = values.sync_interval;
+  unit.value = seconds % 3600 === 0 ? "3600" : seconds % 60 === 0 ? "60" : "1";
+  interval.value = seconds / Number(unit.value);
+  mode.value = values.update_mode;
+  recovery.checked = values.allow_username_recovery;
+  for (const field of Object.keys(labels)) {
+    const source = data.sources[field];
+    const locked = source === "environment";
+    el(field).disabled = locked;
+    const hint = el("source-" + field);
+    hint.textContent = locked ? "Locked by ENV" : source === "database" ? "Saved" : "Default";
+    hint.title = locked ? "APPLE_SCIM_" + field.toUpperCase() + " · Restart after changing ENV" : "";
+  }
+  scope.disabled = group.disabled;
+  unit.disabled = interval.disabled;
+  editor.hidden = false;
+  el("settings-error").hidden = true;
+  updateForm();
+}
+
+function settingsError(message) {
+  text("settings-message", message);
+  el("settings-error").hidden = false;
+  if (!el("directory").hidden) el("settings-error").scrollIntoView({block:"nearest"});
+}
+
+async function loadSettings() {
+  if (loadingSettings || saving || expired) return;
+  loadingSettings = true;
+  el("fields").disabled = el("reload").disabled = true;
+  updateForm();
+  try {
+    const data = await request("settings");
+    if (!expired) populate(data);
+  } catch {
+    needsReload = true;
+    settingsError("Could not read the latest settings. Reload to try again.");
+  } finally {
+    loadingSettings = false;
+    el("fields").disabled = el("reload").disabled = false;
+    updateForm();
+  }
+}
+
+function describe(name, value) {
+  if (name === "group_id") return value || "All internal users";
+  if (name === "sync_interval") return value % 3600 === 0 ? value / 3600 + " h" :
+    value % 60 === 0 ? value / 60 + " min" : value + " s";
+  if (name === "update_mode") return Array.from(mode.options).find(option => option.value === value).textContent;
+  return value ? "On" : "Off";
+}
+
+function confirmAction(title, lines, consequence, action, callback) {
+  text("review-title", title);
+  el("changes").replaceChildren(...lines.map(line => {
+    const li = document.createElement("li");
+    li.textContent = line;
+    return li;
+  }));
+  text("consequence", consequence);
+  text("confirm", action);
+  el("confirm").onclick = () => {
+    review.close();
+    callback();
+  };
+  review.showModal();
+}
+el("cancel").onclick = () => review.close();
+
+async function save(patch) {
+  saving = true;
+  el("fields").disabled = el("discard").disabled = true;
+  el("settings-error").hidden = true;
+  updateForm();
+  text("save-status", "Saving…");
+  try {
+    const data = await request("settings", patch);
+    saving = false;
+    populate(data);
+    text("save-status", "Changes saved");
+  } catch (error) {
+    saving = false;
+    needsReload = ![422, 429].includes(error.status);
+    updateForm();
+    const messages = {
+      409:"Someone saved newer settings. Reload before editing again.",
+      403:"Check permissions and deployment locks, then reload settings.",
+      422:"Check the group UUID, interval and update mode.",
+      429:"Too many requests. Wait a minute before trying again."
+    };
+    settingsError(messages[error.status] || "Save could not be confirmed. Reload to check the current values.");
+  } finally {
+    el("fields").disabled = el("discard").disabled = false;
+  }
+}
+
+editor.oninput = editor.onchange = updateForm;
+editor.onsubmit = event => {
+  event.preventDefault();
+  if (saving || loadingSettings || needsReload || !dirty() || !editor.reportValidity()) return;
+  const patch = changes();
+  const lines = Object.entries(patch).map(([field, value]) =>
+    labels[field] + " · " + describe(field, settings.values[field]) + " → " + describe(field, value));
+  const scopeChanged = Object.hasOwn(patch, "group_id");
+  const warnings = ["These settings apply from the next sync."];
+  if (scopeChanged) warnings.push(patch.group_id ? "Only members of this group will be included." :
+    "This removes the group filter and includes all internal users.");
+  if (patch.allow_username_recovery) warnings.push("Confirm that matching Apple accounts belong to the same users.");
+  confirmAction("Review changes", lines, warnings.join(" "), scopeChanged ? "Confirm scope and save" : "Save changes",
+    () => save({...patch, revision:settings.revision, confirm_scope:scopeChanged}));
+};
+el("discard").onclick = () => needsReload ? loadSettings() : populate(settings);
+el("reload").onclick = () => {
+  if (dirty()) confirmAction("Reload settings?", [], "This discards your unsaved changes.", "Reload", loadSettings);
+  else loadSettings();
+};
+if (el("apple")) {
+  el("apple").onsubmit = event => {
+    event.preventDefault();
+    if (!settings || dirty() || saving || loadingSettings || expired || needsReload) return;
+    confirmAction("Continue to Apple?", [
+      "Users to sync · " + describe("group_id", settings.values.group_id),
+      "Account updates · " + describe("update_mode", settings.values.update_mode)
+    ], "Authorization starts a sync that can change Apple accounts.", "Continue to Apple",
+      () => el("apple").submit());
+  };
+}
+el("settings-panel").hidden = !admin;
+document.querySelector(".columns").classList.toggle("viewer", !admin);
+window.addEventListener("beforeunload", event => {
+  if (dirty() && !expired) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
 });
-load();
+window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+selectTab(location.hash.slice(1));
+refresh();

@@ -26,12 +26,14 @@ class Overview(BaseModel):
     last_delivery_at: int | None
     last_delivery: Delivery | None
     last_accepted_at: int | None
+    deliveries: list[tuple[int, Delivery]]
     scim_enabled: bool
     apple_grant_stored: bool
     next_sync_at: int | None
     last_sync_at: int | None
     last_sync: SyncOutcome | None
     last_complete_at: int | None
+    syncs: list[tuple[int, SyncOutcome]]
 
 
 async def _first(db: aiosqlite.Connection, sql: str) -> aiosqlite.Row | None:
@@ -57,8 +59,8 @@ async def read_overview(*, scim_enabled: bool) -> Overview:
               FROM set_outbox
             """
         )
-        deliveries = await _first(
-            db, "SELECT finished_at, outcome FROM operation_history WHERE kind = 'delivery' ORDER BY id DESC LIMIT 1"
+        deliveries = await db.execute_fetchall(
+            "SELECT finished_at, outcome FROM operation_history WHERE kind = 'delivery' ORDER BY id DESC LIMIT 12"
         )
         accepted = await _first(
             db,
@@ -66,8 +68,8 @@ async def read_overview(*, scim_enabled: bool) -> Overview:
             "ORDER BY id DESC LIMIT 1",
         )
         grant = await _first(db, "SELECT 1 FROM apple_scim_credentials WHERE id = 1") if scim_enabled else None
-        syncs = await _first(
-            db, "SELECT finished_at, outcome FROM operation_history WHERE kind = 'sync' ORDER BY id DESC LIMIT 1"
+        syncs = await db.execute_fetchall(
+            "SELECT finished_at, outcome FROM operation_history WHERE kind = 'sync' ORDER BY id DESC LIMIT 6"
         )
         complete = await _first(
             db,
@@ -75,6 +77,8 @@ async def read_overview(*, scim_enabled: bool) -> Overview:
             "AND json_extract(outcome, '$.status') = 'ok' "
             "ORDER BY id DESC LIMIT 1",
         )
+    attempts = [(stamp, Delivery(value)) for stamp, value in deliveries]
+    runs = [(stamp, SyncOutcome.model_validate_json(value)) for stamp, value in syncs]
     return Overview(
         observed_at=int(time.time()),
         stream=stream,
@@ -83,13 +87,15 @@ async def read_overview(*, scim_enabled: bool) -> Overview:
         capacity=database.MAX_OUTBOX_ITEMS,
         oldest_pending_at=queue[2],
         next_retry_at=queue[3] if stream is StreamStatus.enabled else None,
-        last_delivery_at=deliveries[0] if deliveries else None,
-        last_delivery=Delivery(deliveries[1]) if deliveries else None,
+        deliveries=attempts,
+        last_delivery_at=attempts[0][0] if attempts else None,
+        last_delivery=attempts[0][1] if attempts else None,
         last_accepted_at=accepted[0] if accepted else None,
         scim_enabled=scim_enabled,
         apple_grant_stored=grant is not None,
         next_sync_at=sync_schedule().next_sync_at if scim_enabled else None,
-        last_sync_at=syncs[0] if syncs else None,
-        last_sync=SyncOutcome.model_validate_json(syncs[1]) if syncs else None,
+        syncs=runs,
+        last_sync_at=runs[0][0] if runs else None,
+        last_sync=runs[0][1] if runs else None,
         last_complete_at=complete[0] if complete else None,
     )

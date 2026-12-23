@@ -2,8 +2,8 @@
 
 The console is optional. Leave `SSF_ADMIN_ENABLED` unset or false to keep the
 admin routes unregistered and the existing Apple authorization flow unchanged.
-The console provides a guided setup checklist and a read-only service overview.
-Administrators can also authorize Apple SCIM. Deployment secrets stay outside the browser.
+Both roles can check service health and recent operations. Administrators can
+configure directory sync and authorize Apple SCIM. Deployment secrets stay outside the browser.
 
 ## Configure Authentik
 
@@ -50,7 +50,7 @@ applications that could read same-origin content.
 
 ## Verify the connection
 
-Open `<SSF_BASE_URL>/admin` and select **Continue with OpenID Connect**.
+Open `<SSF_BASE_URL>/admin` and select **Continue with SSO**.
 The browser follows a code flow with PKCE S256.
 The confidential client uses HTTP Basic at the token endpoint. The server
 checks the configured issuer, signature, expiration, issue time, single client
@@ -86,7 +86,7 @@ and a CSRF value for actions. The service discards provider tokens after validat
 
 ## First connection and daily checks
 
-1. Under **Setup**, compare the displayed SSF issuer with the receiver configuration.
+1. Under **Overview**, compare the displayed SSF issuer with the receiver configuration.
    Open discovery to check the advertised URLs. Register through the receiver
    or [management API](API.md), then refresh the overview. An enabled stream
    can still have no recorded deliveries.
@@ -104,6 +104,35 @@ The most recent attempt and the most recent receipt can differ. A receipt means
 the receiver returned an empty HTTP 202. It says nothing about device behavior.
 History spans stream changes and retains up to 500 records of each type.
 An empty history can also mean older records have expired.
+
+## Change directory sync settings
+
+Open **Directory sync** as an administrator. This tab opens automatically if
+SCIM is configured and the service has no stored Apple grant.
+
+| Setting | What to check before saving |
+|---|---|
+| Users to sync | Choose one Authentik group by UUID or all internal users. Removing the filter widens the scope and requires confirmation. |
+| Sync every | Enter a positive whole number and choose seconds, minutes or hours. Saving reschedules the timer. |
+| Account updates | Start with changed fields only. Narrow modes can leave differences unresolved. A full profile update can overwrite additional addresses. |
+| Account recovery | Leave off unless you have verified ownership of matching Apple accounts without an external ID. |
+
+**Save changes** opens a summary. Confirm to persist the edited fields in
+SQLite. A running sync keeps its original settings. New runs pick up the
+saved values. **Discard** restores the last loaded values. A conflicting save
+preserves the form. Reload to review the newer values before trying again.
+
+A field marked **Locked by ENV** is controlled by its deployment variable.
+Change or remove that variable and restart the service. Removing it can
+reactivate an older database override. Check the effective scope again.
+Authorization uses the saved settings and starts a sync. Save or discard
+pending edits first.
+
+## Reading the status
+
+**Overview** shows up to five recent operations. **Deliveries** lists the last
+12 delivery outcomes. **Directory sync** shows up to six runs. No queued
+payloads, credentials or user identifiers appear in these lists.
 
 The overview loads on entry and on **Refresh**. Times use the browser's time
 zone. After a minute the snapshot is marked out of date. A failed refresh

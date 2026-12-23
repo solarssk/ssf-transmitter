@@ -9,11 +9,13 @@ import aiosqlite
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 
+from app import runtime_settings
 from app.admin_oidc import Client, Provider
 from app.admin_overview import Overview, read_overview
-from app.admin_sessions import LOGIN_COOKIE, SESSION_COOKIE, Sessions, require_session, require_write
+from app.admin_sessions import LOGIN_COOKIE, SESSION_COOKIE, Role, Sessions, require_session, require_write
 from app.admin_ui import dashboard, sign_in
 from app.config import Settings
+from app.models import ConsoleSettingsPatch
 from app.rate_limit import limiter
 from app.routes.apple_scim import apple_authorization_url
 from app.routes.root import wants_html
@@ -108,6 +110,44 @@ def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> API
         except aiosqlite.Error, ValueError, TypeError:
             logger.warning("Console overview unavailable")
             raise HTTPException(503, "Unable to load current service data") from None
+
+    @router.get("/settings")
+    @limiter.limit("30/minute")
+    async def console_settings(request: Request) -> runtime_settings.Snapshot:
+        if require_session(request).role is not Role.ADMIN:
+            raise HTTPException(403, "Administrator access required")
+        try:
+            return await runtime_settings.read_settings()
+        except runtime_settings.InvalidStoredSettings:
+            raise HTTPException(503, "Settings unavailable") from None
+
+    @router.patch("/settings")
+    @limiter.limit("10/minute")
+    async def update_settings(request: Request) -> runtime_settings.Snapshot:
+        if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+            raise HTTPException(415, "Expected JSON")
+        body = bytearray()
+        async for part in request.stream():
+            if len(body) + len(part) > 4096:
+                raise HTTPException(413, "Settings request too large")
+            body.extend(part)
+        session = await require_write(request)
+        try:
+            patch = ConsoleSettingsPatch.model_validate_json(body)
+            return await runtime_settings.save_settings(
+                patch.model_dump(exclude_unset=True, exclude={"revision", "confirm_scope"}),
+                expected_revision=patch.revision,
+                actor=session.subject,
+                confirm_scope=patch.confirm_scope,
+            )
+        except runtime_settings.StaleRevision:
+            raise HTTPException(409, "Settings have changed") from None
+        except PermissionError:
+            raise HTTPException(403, "Setting locked or scope confirmation required") from None
+        except ValueError:
+            raise HTTPException(422, "Invalid sync settings") from None
+        except runtime_settings.InvalidStoredSettings, aiosqlite.Error, OSError:
+            raise HTTPException(503, "Settings unavailable") from None
 
     @router.post("/logout")
     @limiter.limit("20/minute")

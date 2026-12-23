@@ -146,3 +146,22 @@ class StreamPatchRequest(BaseModel):
     def _validate_events(cls, v: list[str] | None) -> list[str] | None:
         """Canonicalize and validate requested event URIs when provided."""
         return None if v is None else _validate_event_uris(v)
+
+
+class ConsoleSettingsPatch(BaseModel):
+    """Sparse browser override. Only clearing group_id can widen the directory scope."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    revision: int
+    confirm_scope: bool = False
+    group_id: str | None = None
+    sync_interval: int | None = None
+    update_mode: str | None = None
+    allow_username_recovery: bool | None = None
+
+    @field_validator("sync_interval")
+    @classmethod
+    def validate_interval(cls, value: int | None) -> int | None:
+        if value is not None and not 1 <= value <= 2_147_483_647:
+            raise ValueError("Invalid sync interval")
+        return value

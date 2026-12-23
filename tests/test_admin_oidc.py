@@ -380,7 +380,10 @@ def test_browser_landing_and_console_policy(browser, provider):
     assert nonce not in browser.get(CONSOLE).text
     assert CONSOLE + "/overview" in page.text
     assert BASE + "/.well-known/ssf-configuration" in page.text
-    assert "Connection setup" in page.text
+    assert page.text.count('<button role="tab"') == 3
+    assert page.text.count('<section role="tabpanel"') == 3
+    assert 'id="editor"' in page.text
+    assert 'id="authorize"' in page.text
     assert page.headers["cache-control"] == "no-store"
     csrf = browser.get(SESSION).json()["csrf"]
     assert browser.post(LOGOUT, data={"csrf": csrf}, headers=html).headers["location"] == CONSOLE
@@ -428,5 +431,111 @@ def test_console_html_escapes_issuer_and_limits_apple_origin(provider):
     with pytest.raises(ValueError, match="Invalid Apple authorization host"):
         dashboard(replace(cfg, apple_scim_authorize_url="https://example.test; bad/"), session)
     viewer = dashboard(cfg, replace(session, role=Role.VIEWER))
-    assert b"Authorize Apple SCIM" not in viewer.body
+    assert b'id="authorize"' not in viewer.body
     assert "appleid.apple.com" not in viewer.headers["content-security-policy"]
+
+
+@pytest.fixture
+def settings_client(browser, provider, tmp_path, monkeypatch):
+    from app import database, runtime_settings
+
+    for key in runtime_settings.ScimOptions.model_fields:
+        monkeypatch.delenv(f"APPLE_SCIM_{key.upper()}", raising=False)
+    cfg = replace(config.settings, database_path=str(tmp_path / "console.db"))
+    monkeypatch.setattr(database, "settings", cfg)
+    monkeypatch.setattr(runtime_settings, "settings", cfg)
+    with browser:
+        yield browser
+
+
+SETTINGS_URL = CONSOLE + "/settings"
+GROUP_ID = "705333c9-4088-47db-9572-a3386001c7d3"
+
+
+def test_settings_require_admin_and_csrf(settings_client, provider):
+    client = settings_client
+    patch = {"revision": 0, "sync_interval": 120}
+    assert client.get(SETTINGS_URL).status_code == 401
+    assert client.patch(SETTINGS_URL, json=patch).status_code == 401
+    provider.claims["groups"] = [VIEWER]
+    assert provider.login(client).status_code == 303
+    headers = {CSRF: client.get(SESSION).json()["csrf"]}
+    assert client.get(SETTINGS_URL).status_code == 403
+    assert client.patch(SETTINGS_URL, headers=headers, json=patch).status_code == 403
+    provider.claims["groups"] = [ADMIN]
+    assert provider.login(client).status_code == 303
+    assert client.patch(SETTINGS_URL, headers=headers, json=patch).status_code == 403
+    assert client.patch(SETTINGS_URL, json=patch).status_code == 403
+    assert client.get(SETTINGS_URL).json()["revision"] == 0
+
+
+def test_directory_edit_persists_sparse_fields_and_requires_scope_confirmation(settings_client, provider):
+    client = settings_client
+    assert provider.login(client).status_code == 303
+    headers = {CSRF: client.get(SESSION).json()["csrf"]}
+    start = client.get(SETTINGS_URL).json()
+    assert set(start) == {"revision", "sources", "values"}
+    assert set(start["values"]) == {"sync_interval", "group_id", "update_mode", "allow_username_recovery"}
+    patch = {"revision": 0, "sync_interval": 900, "group_id": GROUP_ID, "update_mode": "emails_only"}
+    assert client.patch(SETTINGS_URL, json=patch, headers=headers).status_code == 403
+    saved = client.patch(SETTINGS_URL, json={**patch, "confirm_scope": True}, headers=headers)
+    assert saved.status_code == 200
+    assert saved.json()["revision"] == 1
+    assert saved.json()["sources"]["group_id"] == "database"
+    assert client.patch(SETTINGS_URL, json=patch, headers=headers).status_code == 409
+    updated = client.patch(SETTINGS_URL, json={"revision": 1, "allow_username_recovery": True}, headers=headers)
+    assert updated.json()["values"] == {
+        "allow_username_recovery": True,
+        "group_id": GROUP_ID,
+        "sync_interval": 900,
+        "update_mode": "emails_only",
+    }
+    reset = {"revision": 2, "group_id": None}
+    assert client.patch(SETTINGS_URL, json=reset, headers=headers).status_code == 403
+    assert client.get(SETTINGS_URL).json() == updated.json()
+    cleared = client.patch(SETTINGS_URL, json={**reset, "confirm_scope": True}, headers=headers)
+    assert cleared.json()["values"]["group_id"] is None
+    assert cleared.json()["sources"]["group_id"] == "default"
+
+
+def test_reject_locked_invalid_or_oversized_settings(settings_client, provider, monkeypatch):
+    client = settings_client
+    monkeypatch.setenv("APPLE_SCIM_UPDATE_MODE", "patch_all")
+    assert provider.login(client).status_code == 303
+    headers = {CSRF: client.get(SESSION).json()["csrf"]}
+    assert client.get(SETTINGS_URL).json()["sources"]["update_mode"] == "environment"
+    locked = {"revision": 0, "sync_interval": 75, "update_mode": "emails_only"}
+    assert client.patch(SETTINGS_URL, json=locked, headers=headers).status_code == 403
+    assert client.patch(SETTINGS_URL, data={"csrf": headers[CSRF]}).status_code == 415
+    assert client.patch(SETTINGS_URL, headers=headers, json={"x": "a" * 4100}).status_code == 413
+    for changes in (
+        {"sync_interval": 0},
+        {"sync_interval": 2**64},
+        {"sync_interval": True},
+        {"allow_username_recovery": 1},
+        {"group_id": "private-value"},
+        {"access_token": "private-value"},
+        {"confirm_scope": "true"},
+        {},
+    ):
+        result = client.patch(SETTINGS_URL, json={"revision": 0, **changes}, headers=headers)
+        assert result.status_code == 422
+        assert "private-value" not in result.text
+    assert client.get(SETTINGS_URL).json()["revision"] == 0
+
+
+def test_unavailable_directory_settings_return_generic_error(settings_client, provider, monkeypatch):
+    from app import runtime_settings
+
+    client = settings_client
+    assert provider.login(client).status_code == 303
+    headers = {CSRF: client.get(SESSION).json()["csrf"]}
+    error = runtime_settings.InvalidStoredSettings("private-error")
+    monkeypatch.setattr(runtime_settings, "read_settings", AsyncMock(side_effect=error))
+    monkeypatch.setattr(runtime_settings, "save_settings", AsyncMock(side_effect=error))
+    for response in (
+        client.get(SETTINGS_URL),
+        client.patch(SETTINGS_URL, json={"revision": 0, "sync_interval": 60}, headers=headers),
+    ):
+        assert response.status_code == 503
+        assert "private-error" not in response.text

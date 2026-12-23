@@ -1,88 +1,133 @@
-<a class="skip" href="#overview">Skip to overview</a>
+<a class="skip" href="#workspace">Skip to content</a>
 <header>
-  $brand
-  <button id="menu" aria-expanded="false" aria-controls="navigation">Menu</button>
-  <nav aria-label="Console" id="navigation">
-    <a href="#overview">Overview</a>
-    <a href="#stream">Stream</a>
-    <a href="#deliveries">Deliveries</a>
-    <a href="#directory">Directory sync</a>
-    <a href="#setup">Setup</a>
-  </nav>
-  <div class="account">
-    <span>$role</span>
-    <button id="theme" aria-pressed="false">Dark mode</button>
-    <form method="post" action="$root/logout">$csrf<button>Sign out</button></form>
+  <div class="wrap bar">
+    $brand
+    <span class="role">$role</span>
+    <button id="theme" class="icon" aria-label="Dark mode" title="Dark mode" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14A9 9 0 0 1 10 4 8.5 8.5 0 1 0 20 14Z"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg>
+    </button>
+    <form id="logout" method="post" action="$root/logout">$csrf<button class="quiet">Sign out</button></form>
+  </div>
+  <div class="wrap tabs" role="tablist" aria-label="Console">
+    <button role="tab" id="tab-overview" aria-controls="overview" aria-selected="true">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overview
+    </button>
+    <button role="tab" id="tab-deliveries" aria-controls="deliveries" aria-selected="false" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg>Deliveries
+    </button>
+    <button role="tab" id="tab-directory" aria-controls="directory" aria-selected="false" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 0 1 14-4l2 3m0-6v6h-6m6 5a8 8 0 0 1-14 4l-2-3m0 6v-6h6"/></svg>Directory sync
+    </button>
   </div>
 </header>
-<main id="overview" tabindex="-1" data-endpoint="$root/overview">
+<main id="workspace" class="wrap" tabindex="-1" data-overview="$root/overview" data-settings="$root/settings" data-admin="$admin">
   <div class="heading">
-    <div><h1>Overview</h1><p id="freshness" role="status">Loading service data…</p></div>
-    <button id="refresh" disabled>Refresh</button>
+    <h1 id="title">Overview</h1>
+    <span id="freshness" role="status">Loading…</span>
+    <button id="refresh" class="icon" aria-label="Refresh status" title="Refresh status">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg>
+    </button>
   </div>
-  <noscript>Enable JavaScript to load service data.
-    <form method="post" action="$root/logout">$csrf<button>Sign out</button></form>
-  </noscript>
+  <noscript>Enable JavaScript to use the console.</noscript>
   <p id="notice" role="alert" hidden></p>
   <a id="login" class="button primary" href="$root/login" hidden>Sign in again</a>
   <div id="snapshot" hidden>
-    <a class="callout" id="attention" href="#setup" hidden></a>
-    <div class="grid">
-      <section id="stream" tabindex="-1">
-        <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Event stream</h2>
-        <strong id="state"></strong>
-        <dl>
-          <div><dt>Latest attempt</dt><dd id="outcome"></dd></div>
-          <div><dt>Attempted at</dt><dd id="attempted"></dd></div>
-          <div><dt>Last receipt</dt><dd id="accepted"></dd></div>
-        </dl>
-        <a href="#setup">Check registration</a>
-      </section>
-      <section id="deliveries" tabindex="-1">
-        <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg>Delivery queue</h2>
-        <strong id="pending"></strong>
-        <dl>
+    <section role="tabpanel" id="overview" aria-labelledby="tab-overview" tabindex="0">
+      <div class="panel">
+        <h2>Service status</h2>
+        <div class="status-row"><div><h3>Event stream</h3><p id="stream-help"></p></div>
+          <span id="state"></span><a href="$discovery" target="_blank" rel="noopener">Discovery ↗</a></div>
+        <div class="status-row"><div><h3>Delivery queue</h3><p id="queue-help"></p></div>
+          <span id="queue-state"></span><a href="#deliveries">View deliveries</a></div>
+        <div class="status-row"><div><h3>Apple Business Manager</h3><p id="sync-help"></p></div>
+          <span id="sync"></span><a href="#directory" id="open-directory">Directory sync</a></div>
+        <div class="foot issuer"><span>SSF issuer</span><code>$issuer</code></div>
+      </div>
+      <div class="panel"><h2>Recent activity</h2><ul id="activity"></ul></div>
+    </section>
+    <section role="tabpanel" id="deliveries" aria-labelledby="tab-deliveries" tabindex="0" hidden>
+      <div class="panel">
+        <dl class="metrics">
+          <div><dt>Pending</dt><dd id="pending"></dd></div>
           <div><dt>Blocked</dt><dd id="blocked"></dd></div>
           <div><dt>Oldest pending</dt><dd id="oldest"></dd></div>
           <div><dt>Next retry</dt><dd id="retry"></dd></div>
         </dl>
-        <a id="queue-link" href="#recovery">Delivery guidance</a>
-      </section>
-      <section id="directory" tabindex="-1">
-        <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 0 1 14-4l2 3m0-6v6h-6m6 5a8 8 0 0 1-14 4l-2-3m0 6v-6h6"/></svg>Directory sync</h2>
-        <strong id="sync"></strong>
-        <dl>
-          <div><dt>Last run</dt><dd id="ran"></dd></div>
-          <div><dt>Last complete</dt><dd id="complete"></dd></div>
-          <div><dt>Next scheduled</dt><dd id="next"></dd></div>
-        </dl>
-        <a href="#apple">Review Apple SCIM</a>
-      </section>
-    </div>
-    <p class="caption">Times are local. Receipts cover all streams in the retained history. A receipt confirms delivery only.</p>
-    <section id="setup" tabindex="-1">
-      <h2>Connection setup</h2>
-      <ol>
-        <li><h3>Confirm your issuer</h3>
-          <p>Match this value to the issuer configured at the receiver.</p>
-          <code>$issuer</code>
-        </li>
-        <li><h3>Register the receiver <span id="registration"></span></h3>
-          <p id="stream-help"></p>
-          <a href="$discovery" target="_blank" rel="noopener">Open discovery document ↗</a>
-        </li>
-        <li id="apple" tabindex="-1"><h3>Connect Apple SCIM <span>Optional</span></h3>
-          <p id="grant"></p><p id="result"></p>
-          $connect
-        </li>
-      </ol>
+        <div class="foot" id="capacity"></div>
+      </div>
+      <div class="panel">
+        <h2>Delivery history</h2>
+        <p id="accepted"></p>
+        <ul id="attempts"></ul>
+        <details><summary>How to check delivery</summary>
+          <p>Only an empty HTTP 202 confirms receipt. Check the receiver and proxy if events are pending.
+          For blocked events, fix the receiver or restore the encryption key before retrying through the management API.</p>
+        </details>
+      </div>
     </section>
-    <details id="recovery">
-      <summary>Delivery guidance</summary>
-      <p id="queue"></p>
-      <p>Check the receiver and proxy for an empty HTTP 202 response. For blocked events, review the
-      service logs and correct the receiver or restore the original encryption key before retrying
-      with the management API. A retry sends the same signed event.</p>
-    </details>
+    <section role="tabpanel" id="directory" aria-labelledby="tab-directory" tabindex="0" hidden>
+      <div class="columns">
+        <div class="panel connection">
+          <div class="identity">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V4h11v17M15 10h5v11M2 21h20M8 8h3m-3 4h3m-3 4h3"/></svg>
+            <div><h2>Apple Business Manager</h2><span id="grant"></span></div>
+          </div>
+          $connect
+          <p id="connection-help"></p>
+          <dl class="times">
+            <div><dt>Last sync</dt><dd id="ran"></dd></div>
+            <div><dt>Last complete</dt><dd id="complete"></dd></div>
+            <div><dt>Next sync</dt><dd id="next"></dd></div>
+          </dl>
+        </div>
+        <div class="panel settings" id="settings-panel" hidden>
+          <h2>Sync settings</h2>
+          <div id="settings-error" role="alert" hidden><p id="settings-message"></p><button id="reload">Reload settings</button></div>
+          <form id="editor" hidden>
+            <fieldset id="fields">
+              <div class="field">
+                <label for="scope">Users to sync<small id="source-group_id"></small></label>
+                <div>
+                  <select id="scope"><option value="all">All internal users</option><option value="group">One Authentik group</option></select>
+                  <div id="group" hidden><label for="group_id">Group UUID</label>
+                    <input type="text" id="group_id" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" maxlength="36" autocomplete="off" spellcheck="false"
+                      pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"></div>
+                </div>
+              </div>
+              <div class="field">
+                <label for="sync_interval">Sync every<small id="source-sync_interval"></small></label>
+                <div class="interval"><input id="sync_interval" type="number" min="1" step="1" required>
+                  <select id="unit" aria-label="Interval unit"><option value="3600">Hours</option><option value="60">Minutes</option><option value="1">Seconds</option></select></div>
+              </div>
+              <div class="field">
+                <label for="update_mode">Account updates<small id="source-update_mode"></small></label>
+                <div><select id="update_mode" aria-describedby="mode-hint">
+                  <option value="patch_all">Changed fields only</option><option value="replace_all">Replace profile</option>
+                  <option value="external_id_only">External ID only</option><option value="emails_only">Email only</option>
+                  <option value="username_only">Username only</option>
+                </select><p id="mode-hint"></p></div>
+              </div>
+              <div class="field">
+                <label for="allow_username_recovery">Account recovery<small id="source-allow_username_recovery"></small></label>
+                <div><label class="check"><input role="switch" id="allow_username_recovery" type="checkbox" aria-describedby="recovery-hint">Link by username</label>
+                <p id="recovery-hint">Use only after verifying ownership of Apple accounts without an external ID.</p></div>
+              </div>
+            </fieldset>
+            <div class="foot actions"><span id="save-status" role="status"></span>
+              <button id="discard" type="button" class="quiet">Discard</button>
+              <button id="save" class="primary" type="submit">Save changes</button>
+            </div>
+          </form>
+        </div>
+        <div class="panel runs"><h2>Sync history</h2><ul id="runs"></ul></div>
+      </div>
+    </section>
   </div>
 </main>
+<dialog id="review" aria-labelledby="review-title">
+  <h2 id="review-title"></h2>
+  <ul id="changes"></ul>
+  <p id="consequence"></p>
+  <div class="actions"><button id="cancel" autofocus>Cancel</button><button id="confirm" class="primary"></button></div>
+</dialog>

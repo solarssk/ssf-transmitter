@@ -38,7 +38,11 @@ This document covers the threat model, trust boundaries, and security properties
 and its callback establish a server-side session only after provider and group
 validation. Session cookies grant no machine permissions. Writes require CSRF
 validation. Only an administrator can initiate the Apple handoff, and the callback
-checks the originating session. Limit reverse proxy access and redact query strings.
+checks the originating session. Only administrators can read or change the four
+directory options through `/admin/settings`. Writes require the current revision
+and explicit confirmation of any group scope change. Environment overrides stay
+locked. The audit log records changed field names and a pseudonymous actor.
+Limit reverse proxy access and redact query strings.
 
 ### Public endpoints (no authentication required)
 
