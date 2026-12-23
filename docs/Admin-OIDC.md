@@ -108,10 +108,7 @@ An empty history can also mean older records have expired.
 The overview loads on entry and on **Refresh**. Times use the browser's time
 zone. After a minute the snapshot is marked out of date. A failed refresh
 labels the previous data as stale. An expired session hides it on refresh.
-Enable JavaScript for the overview. Styles and scripts ship with the image,
-including the [Admitto tokens](../app/static/admitto/tokens.css) and their
-[license](../app/static/admitto/LICENSE) and [notice](../app/static/admitto/NOTICE).
-Preserve the console's per-response Content Security Policy through the proxy.
+Enable JavaScript for the overview. Preserve the console's per-response Content Security Policy through the proxy.
 No additional service, environment variable or database migration is needed.
 
 ## Disable or roll back

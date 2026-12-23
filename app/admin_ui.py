@@ -14,11 +14,8 @@ from fastapi.responses import HTMLResponse
 from app.admin_sessions import Role, Session
 from app.config import Settings
 
-_STATIC = Path(__file__).parent / "static"
-_UI = _STATIC / "console"
-_STYLE = (_STATIC / "admitto/tokens.css").read_text(encoding="utf-8") + (_UI / "console.css").read_text(
-    encoding="utf-8"
-)
+_UI = Path(__file__).parent / "static" / "console"
+_STYLE = (_UI / "console.css").read_text(encoding="utf-8")
 _SCRIPT = (_UI / "console.js").read_text(encoding="utf-8")
 _DASHBOARD = Template((_UI / "dashboard.html").read_text(encoding="utf-8"))
 _BRAND = """<span class="brand"><svg aria-hidden="true" viewBox="0 0 32 32">
