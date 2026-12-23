@@ -19,6 +19,7 @@ router = APIRouter(prefix="/ssf", dependencies=[Depends(require_management_auth)
 class VerificationRequest(BaseModel):
     """Optional body for POST /ssf/verification."""
 
+    stream_id: str | None = None
     state: str | None = None
 
     @model_validator(mode="before")
@@ -51,6 +52,8 @@ async def trigger_verification(request: VerificationRequest | None = None) -> Re
     if not stream:
         raise HTTPException(status_code=404, detail="No stream configured")
 
+    if request and request.stream_id is not None and request.stream_id != stream.stream_id:
+        raise HTTPException(status_code=404, detail="Stream not found")
     state = request.state if request else None
     pushed = await push_verification_set(stream, state=state)
 

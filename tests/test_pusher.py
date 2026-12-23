@@ -490,3 +490,26 @@ async def test_signed_set_classifies_receiver_rejections(monkeypatch, stream, ca
 
     assert f"receiver_error={code}" in caplog.text
     assert "private diagnostic" not in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "body", "accepted"),
+    [
+        (202, "", True),
+        (202, "unexpected response", False),
+        (200, "<html>Login</html>", False),
+        (204, "", False),
+        (429, "", False),
+        (503, "", False),
+    ],
+)
+async def test_rfc8935_receipts_for_delivery_and_verification(monkeypatch, stream, status, body, accepted, caplog):
+    monkeypatch.setattr(pusher.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(FakeAsyncClient, "status_code", status)
+    monkeypatch.setattr(FakeAsyncClient, "response_text", body)
+    monkeypatch.setattr(pusher, "sign_verification_set", lambda **kwargs: "verification.jwt")
+    assert await pusher.push_signed_set(stream, "signed.jwt", SESSION_REVOKED) is accepted
+    assert await pusher.push_verification_set(stream) is accepted
+    if body:
+        assert body not in caplog.text

@@ -80,12 +80,8 @@ def _coerce_aud_optional(v: object) -> str | None:
 
 
 def _validate_event_uris(uris: list[str]) -> list[str]:
-    """Canonicalize and validate event URIs; raises ValueError for unsupported URIs."""
-    canonical = [canonicalize_event_uri(u) for u in uris]
-    unsupported = [u for u in canonical if u not in SUPPORTED_EVENT_URIS]
-    if unsupported:
-        raise ValueError(f"Unsupported event URI(s): {unsupported}. Supported: {sorted(SUPPORTED_EVENT_URIS)}")
-    return canonical
+    """Keep unknown requests for round trips without turning them into a wildcard."""
+    return list(dict.fromkeys(canonicalize_event_uri(uri) for uri in uris))
 
 
 # ---------------------------------------------------------------------------
@@ -139,6 +135,7 @@ class StreamPatchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    stream_id: str | None = None
     status: StreamStatus | None = None
     events_requested: list[str] | None = None
     delivery: DeliveryConfig | None = None

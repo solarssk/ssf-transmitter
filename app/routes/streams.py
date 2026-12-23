@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from app.auth import require_management_auth
 from app.config import settings
 from app.database import (
+    StreamChangedError,
     delete_blocked_outbox,
     delete_pending_outbox,
     delete_stream,
@@ -27,6 +28,10 @@ from app.security.log_sanitize import sanitize_for_log
 from app.security.url_validation import validate_receiver_endpoint_url
 
 _EVENTS_SUPPORTED = sorted(SUPPORTED_EVENT_URIS)
+_INVALID_SELECTOR = "Invalid or conflicting stream_id"
+_STREAM_NOT_FOUND = "Stream not found"
+_SELECTOR_ERROR = {"description": _INVALID_SELECTOR}
+_LOOKUP_ERROR = {"description": "No stream configured, or stream_id does not match"}
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ssf", dependencies=[Depends(require_management_auth)])
@@ -34,11 +39,6 @@ router = APIRouter(prefix="/ssf", dependencies=[Depends(require_management_auth)
 
 def _stream_response(stream) -> dict[str, Any]:
     """Serialize a Stream row into the SSF stream management response shape."""
-    events_delivered = (
-        [e for e in stream.events_requested if e in _EVENTS_SUPPORTED]
-        if stream.events_requested is not None
-        else _EVENTS_SUPPORTED
-    )
     return {
         "iss": settings.ssf_issuer,
         "stream_id": stream.stream_id,
@@ -49,11 +49,19 @@ def _stream_response(stream) -> dict[str, Any]:
         },
         "events_supported": _EVENTS_SUPPORTED,
         "events_requested": stream.events_requested,
-        "events_delivered": events_delivered,
+        "events_delivered": stream.events_delivered,
         "status": stream.status,
         "stream_model": "single-stream",
         "created_at": stream.created_at,
     }
+
+
+def _selector(request: Request, *ids: str | None) -> str | None:
+    query = request.query_params.getlist("stream_id")
+    values = {value for value in [*query, *ids] if value is not None}
+    if len(query) > 1 or len(values) > 1 or "" in values:
+        raise HTTPException(status_code=400, detail=_INVALID_SELECTOR)
+    return next(iter(values), None)
 
 
 async def _get_stream_or_404(stream_id: str | None = None):
@@ -62,7 +70,7 @@ async def _get_stream_or_404(stream_id: str | None = None):
     if not stream:
         raise HTTPException(status_code=404, detail="No stream configured")
     if stream_id is not None and stream.stream_id != stream_id:
-        raise HTTPException(status_code=404, detail="Stream not found")
+        raise HTTPException(status_code=404, detail=_STREAM_NOT_FOUND)
     return stream
 
 
@@ -71,6 +79,7 @@ async def _get_stream_or_404(stream_id: str | None = None):
     status_code=201,
     responses={
         400: {"description": "Invalid endpoint_url or rejected stream registration payload"},
+        409: {"description": "A stream already exists"},
         502: {"description": "Verification SET delivery failed; stream registration was not confirmed"},
     },
 )
@@ -79,9 +88,9 @@ async def create_stream_endpoint(request: Request, body: StreamCreateRequest) ->
     """Create a new SSF stream and confirm delivery by pushing a verification SET."""
     endpoint_url = body.delivery.endpoint_url
     logger.info(
-        "Stream create request aud=%s events_requested=%s",
+        "Stream create request aud=%s requested_count=%d",
         sanitize_for_log(body.aud),
-        body.events_requested,
+        len(body.events_requested),
     )
     try:
         validate_receiver_endpoint_url(
@@ -109,6 +118,8 @@ async def create_stream_endpoint(request: Request, body: StreamCreateRequest) ->
         logger.warning("Stream create rejected reason=%s aud=%s", exc, sanitize_for_log(body.aud))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    if await get_first_stream() is not None:
+        raise HTTPException(status_code=409, detail="A stream already exists")
     pushed = await push_verification_set(stream)
     if not pushed:
         logger.warning(
@@ -121,26 +132,30 @@ async def create_stream_endpoint(request: Request, body: StreamCreateRequest) ->
             detail="Verification SET delivery failed; stream registration was not confirmed.",
         )
 
-    await save_stream(stream)
+    try:
+        # Another registration can finish while this verification is in flight.
+        await save_stream(stream, require_empty=True)
+    except StreamChangedError as exc:
+        raise HTTPException(status_code=409, detail="A stream already exists") from exc
     return _stream_response(stream)
 
 
-@router.get("/streams", responses={404: {"description": "No stream configured"}})
-async def get_stream_endpoint() -> dict[str, Any]:
+@router.get("/streams", responses={400: _SELECTOR_ERROR, 404: _LOOKUP_ERROR})
+async def get_stream_endpoint(request: Request) -> dict[str, Any]:
     """Return the current SSF stream configuration."""
-    return _stream_response(await _get_stream_or_404())
+    return _stream_response(await _get_stream_or_404(_selector(request)))
 
 
 @router.get(
     "/streams/{stream_id}",
-    responses={404: {"description": "No stream configured, or stream_id does not match"}},
+    responses={400: _SELECTOR_ERROR, 404: _LOOKUP_ERROR},
 )
-async def get_stream_by_id_endpoint(stream_id: str) -> dict[str, Any]:
+async def get_stream_by_id_endpoint(stream_id: str, request: Request) -> dict[str, Any]:
     """Return a stream by ID."""
-    return _stream_response(await _get_stream_or_404(stream_id))
+    return _stream_response(await _get_stream_or_404(_selector(request, stream_id)))
 
 
-async def _patch_stream_body(body: StreamPatchRequest) -> dict[str, Any]:
+async def _patch_stream_body(body: StreamPatchRequest, expected_id: str | None) -> dict[str, Any]:
     """Apply a validated stream patch body without route-level side effects."""
     # Validate endpoint_url if delivery block is included in the patch
     if body.delivery is not None:
@@ -169,7 +184,7 @@ async def _patch_stream_body(body: StreamPatchRequest) -> dict[str, Any]:
         patch["delivery"] = delivery_patch
 
     try:
-        stream = await update_stream(patch)
+        stream = await update_stream(patch, expected_id=expected_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not stream:
@@ -180,68 +195,66 @@ async def _patch_stream_body(body: StreamPatchRequest) -> dict[str, Any]:
 @router.patch(
     "/streams",
     responses={
-        400: {"description": "Invalid endpoint_url or rejected patch payload"},
-        404: {"description": "No stream configured"},
+        400: {"description": "Invalid stream_id, endpoint_url or patch payload"},
+        404: _LOOKUP_ERROR,
     },
 )
 @limiter.shared_limit("20/minute", scope="patch_stream")
 async def patch_stream_endpoint(request: Request, body: StreamPatchRequest) -> dict[str, Any]:
     """Update the current SSF stream configuration."""
-    return await _patch_stream_body(body)
+    return await _patch_stream_body(body, _selector(request, body.stream_id))
 
 
 @router.patch(
     "/streams/{stream_id}",
     responses={
-        400: {"description": "Invalid endpoint_url or rejected patch payload"},
-        404: {"description": "No stream configured, or stream_id does not match"},
+        400: {"description": "Invalid stream_id, endpoint_url or patch payload"},
+        404: _LOOKUP_ERROR,
     },
 )
 @limiter.shared_limit("20/minute", scope="patch_stream")
 async def patch_stream_by_id_endpoint(stream_id: str, request: Request, body: StreamPatchRequest) -> dict[str, Any]:
     """Update a stream by ID."""
-    await _get_stream_or_404(stream_id)
-    return await _patch_stream_body(body)
+    return await _patch_stream_body(body, _selector(request, stream_id, body.stream_id))
 
 
-@router.delete("/streams", status_code=204)
-async def delete_stream_endpoint() -> Response:
+@router.delete("/streams", status_code=204, responses={400: _SELECTOR_ERROR, 404: _LOOKUP_ERROR})
+async def delete_stream_endpoint(request: Request) -> Response:
     """Delete the current SSF stream."""
-    await delete_stream()
+    stream_id = _selector(request)
+    if stream_id is None:
+        await delete_stream()
+    elif not await delete_stream_by_id(stream_id):
+        raise HTTPException(status_code=404, detail=_STREAM_NOT_FOUND)
     return Response(status_code=204)
 
 
 @router.delete(
     "/streams/{stream_id}",
     status_code=204,
-    responses={404: {"description": "Stream not found"}},
+    responses={400: _SELECTOR_ERROR, 404: _LOOKUP_ERROR},
 )
-async def delete_stream_by_id_endpoint(stream_id: str) -> Response:
+async def delete_stream_by_id_endpoint(stream_id: str, request: Request) -> Response:
     """Delete a stream by ID."""
+    _selector(request, stream_id)
     deleted = await delete_stream_by_id(stream_id)
     if not deleted:
-        raise HTTPException(status_code=404, detail="Stream not found")
+        raise HTTPException(status_code=404, detail=_STREAM_NOT_FOUND)
     return Response(status_code=204)
 
 
-@router.post("/streams/subjects:add")
-async def add_subject(payload: dict[str, Any]) -> dict[str, str]:
-    """Register a subject on the current SSF stream."""
-    logger.info("Registered SSF subject payload_keys=%s", sorted(payload.keys()))
-    return {"status": "ok"}
+@router.post("/streams/subjects:add", include_in_schema=False)
+@router.post("/streams/subjects:remove", include_in_schema=False)
+async def unsupported_subject_operation() -> None:
+    """Reject legacy calls explicitly rather than acknowledging a no-op."""
+    raise HTTPException(status_code=501, detail="Subject filtering is not supported")
 
 
-@router.post("/streams/subjects:remove")
-async def remove_subject(payload: dict[str, Any]) -> dict[str, str]:
-    """Remove a subject from the current SSF stream."""
-    logger.info("Removed SSF subject payload_keys=%s", sorted(payload.keys()))
-    return {"status": "ok"}
-
-
-@router.get("/status")
-async def stream_status() -> dict[str, Any]:
+@router.get("/status", responses={400: _SELECTOR_ERROR, 404: _LOOKUP_ERROR})
+async def stream_status(request: Request) -> dict[str, Any]:
     """Return the current SSF stream status."""
-    stream = await get_first_stream()
+    stream_id = _selector(request)
+    stream = await _get_stream_or_404(stream_id) if stream_id is not None else await get_first_stream()
     if not stream:
         return {"status": "disabled", "reason": "no_stream"}
     return {
@@ -286,11 +299,11 @@ async def discard_blocked_deliveries(request: Request) -> dict[str, int]:
 
 @router.get(
     "/streams/{stream_id}/status",
-    responses={404: {"description": "No stream configured, or stream_id does not match"}},
+    responses={400: _SELECTOR_ERROR, 404: _LOOKUP_ERROR},
 )
-async def stream_status_by_id(stream_id: str) -> dict[str, Any]:
+async def stream_status_by_id(stream_id: str, request: Request) -> dict[str, Any]:
     """Return the current status for a stream by ID."""
-    stream = await _get_stream_or_404(stream_id)
+    stream = await _get_stream_or_404(_selector(request, stream_id))
     return {
         "status": stream.status,
         "stream_id": stream.stream_id,
@@ -303,13 +316,14 @@ async def stream_status_by_id(stream_id: str) -> dict[str, Any]:
     "/streams/{stream_id}/verify",
     status_code=202,
     responses={
-        404: {"description": "No stream configured, or stream_id does not match"},
+        400: _SELECTOR_ERROR,
+        404: _LOOKUP_ERROR,
         502: {"description": "Verification SET delivery failed"},
     },
 )
-async def verify_stream_by_id(stream_id: str) -> Response:
+async def verify_stream_by_id(stream_id: str, request: Request) -> Response:
     """Push a verification SET for a stream by ID."""
-    stream = await _get_stream_or_404(stream_id)
+    stream = await _get_stream_or_404(_selector(request, stream_id))
     pushed = await push_verification_set(stream)
     if not pushed:
         raise HTTPException(status_code=502, detail="Verification SET delivery failed")

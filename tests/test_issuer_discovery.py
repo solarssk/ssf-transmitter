@@ -171,11 +171,11 @@ def test_wellknown_all_urls_under_ssf_base_url():
     url_fields = [
         "jwks_uri",
         "configuration_endpoint",
-        "add_subject_endpoint",
-        "remove_subject_endpoint",
         "status_endpoint",
         "verification_endpoint",
     ]
+    assert "add_subject_endpoint" not in data
+    assert "remove_subject_endpoint" not in data
     for field in url_fields:
         assert data[field].startswith(settings.ssf_base_url), (
             f"{field}={data[field]!r} does not start with SSF_BASE_URL={settings.ssf_base_url!r}"

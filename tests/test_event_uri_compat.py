@@ -1,4 +1,4 @@
-"""Backward compatibility: legacy caep/ account-* URIs must be canonicalized to risc/."""
+"""Only supported URIs can select events for delivery."""
 
 from app.models import SUPPORTED_EVENT_URIS, canonicalize_event_uri
 
@@ -43,9 +43,7 @@ def test_stream_create_accepts_supported_subset():
     assert req.events_requested == [SUPPORTED["verification"], SUPPORTED["credential_change"]]
 
 
-def test_stream_create_rejects_unknown_uri():
-    import pytest
-    from pydantic import ValidationError
+def test_stream_create_preserves_unknown_request_without_broadening_filter():
 
     from app.models import StreamCreateRequest
 
@@ -54,5 +52,4 @@ def test_stream_create_rejects_unknown_uri():
         "delivery": {"endpoint_url": "https://receiver.example.com/events"},
         "events_requested": ["https://example.com/unknown-event"],
     }
-    with pytest.raises(ValidationError):
-        StreamCreateRequest.model_validate(body)
+    assert StreamCreateRequest.model_validate(body).events_requested == body["events_requested"]

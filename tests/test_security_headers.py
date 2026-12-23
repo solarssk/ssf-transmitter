@@ -19,6 +19,7 @@ SECURITY_HEADERS = {
 @pytest.fixture
 def client():
     with TestClient(app) as tc:
+        tc.delete("/ssf/streams", headers=MGMT_HEADERS)
         yield tc
 
 
@@ -60,9 +61,9 @@ def test_rate_limit_response_has_security_headers(client: TestClient):
         "aud": "rate-limit-aud",
         "delivery": {"endpoint_url": "https://receiver.example.test/events"},
     }
-    for _ in range(10):
+    for idx in range(10):
         resp = client.post("/ssf/streams", json=payload, headers=MGMT_HEADERS)
-        assert resp.status_code == 201
+        assert resp.status_code == (201 if idx == 0 else 409)
     resp = client.post("/ssf/streams", json=payload, headers=MGMT_HEADERS)
     assert resp.status_code == 429
     _assert_security_headers(resp)

@@ -640,3 +640,31 @@ async def test_receiver_rejection_blocks_until_operator_requeues(queued_stream, 
     assert await outbox.deliver_pending() == 1
     assert (await database.get_outbox_status())["stored"] == 0
     assert push.await_args_list[0] == push.await_args_list[1]
+
+
+@pytest.mark.anyio
+async def test_html_response_preserves_pending_delivery(queued_stream, monkeypatch):
+    import httpx
+
+    from app.events import pusher
+
+    _, stream = queued_stream
+    await _enqueue(stream)
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>Login</html>"))
+    monkeypatch.setattr(pusher.httpx, "AsyncClient", lambda **kw: client(transport=transport, **kw))
+    assert await outbox.deliver_pending() == 1
+    assert (await database.get_outbox_status())["pending"] == 1
+
+
+@pytest.mark.anyio
+async def test_stale_writes_cannot_replace_stream_or_discard_queue(queued_stream):
+    _, stream = queued_stream
+    await _enqueue(stream)
+    with pytest.raises(StreamChangedError):
+        await database.save_stream(replace(stream, stream_id="late"), require_empty=True)
+    assert await database.update_stream({"status": "disabled"}, expected_id="stale") is None
+    assert await database.get_first_stream() == stream
+    assert (await database.get_outbox_status())["pending"] == 1
+    await database.update_stream({"status": "disabled"}, expected_id=stream.stream_id)
+    assert (await database.get_outbox_status())["pending"] == 0

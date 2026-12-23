@@ -21,6 +21,7 @@ MGMT_HEADERS = {"Authorization": "Bearer test_management_token_min_32_chars_1234
 @pytest.fixture
 def client():
     with TestClient(app) as tc:
+        tc.delete("/ssf/streams", headers=MGMT_HEADERS)
         yield tc
 
 

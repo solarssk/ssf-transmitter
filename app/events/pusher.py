@@ -34,6 +34,18 @@ class ReceiverRejectedSET(Exception):
     """The receiver explicitly rejected the queued SET or its stream configuration."""
 
 
+def _confirmed(response: httpx.Response) -> bool:
+    """RFC 8935 §2.2 requires an empty 202, including for verification."""
+    if 200 <= response.status_code < 300 and (response.status_code != 202 or response.content):
+        logger.warning(
+            "Unconfirmed SET delivery: expected empty HTTP 202 status_code=%d body_len=%d",
+            response.status_code,
+            len(response.content),
+        )
+        return False
+    return response.status_code == 202
+
+
 def _receiver_error_code(status_code: int, content: bytes) -> str | None:
     """Extract only a known RFC 8935 code, never receiver-supplied free text."""
     if status_code != 400 or len(content) > 4096:
@@ -100,7 +112,7 @@ async def push_set(stream: Stream, event: MappedEvent, email: str) -> bool | Non
         logger.warning("Skipping disabled SSF stream stream_id=%s status=%s", stream.stream_id, stream.status)
         return None
 
-    if stream.events_requested and event.uri not in stream.events_requested:
+    if event.uri not in stream.events_delivered:
         logger.info(
             "Skipping SET — event URI not in stream.events_requested stream_id=%s event_uri=%s",
             stream.stream_id,
@@ -170,7 +182,7 @@ async def push_signed_set(stream: Stream, token: str, event_uri: str) -> bool:
         )
         return False
 
-    if not (200 <= response.status_code < 300):
+    if not _confirmed(response):
         error_code = _receiver_error_code(response.status_code, response.content)
         body_hash = hashlib.sha256(response.content).hexdigest()[:8]
         logger.warning(
@@ -183,7 +195,7 @@ async def push_signed_set(stream: Stream, token: str, event_uri: str) -> bool:
             body_hash,
             error_code or "unclassified",
         )
-        if settings.ssf_log_receiver_error_body:
+        if response.status_code >= 400 and settings.ssf_log_receiver_error_body:
             logger.debug(
                 "Receiver error body event_uri=%s status_code=%s body_hash=%s body=%r",
                 event_uri,
@@ -240,7 +252,7 @@ async def push_verification_set(stream: Stream, state: str | None = None) -> boo
         )
         return False
 
-    if not (200 <= response.status_code < 300):
+    if not _confirmed(response):
         error_code = _receiver_error_code(response.status_code, response.content)
         body_hash = hashlib.sha256(response.content).hexdigest()[:8]
         logger.warning(
@@ -251,7 +263,7 @@ async def push_verification_set(stream: Stream, state: str | None = None) -> boo
             body_hash,
             error_code or "unclassified",
         )
-        if settings.ssf_log_receiver_error_body:
+        if response.status_code >= 400 and settings.ssf_log_receiver_error_body:
             logger.debug(
                 "Receiver verification error body status_code=%s body_hash=%s body=%r",
                 response.status_code,
