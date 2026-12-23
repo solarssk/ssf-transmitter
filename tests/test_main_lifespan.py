@@ -129,12 +129,18 @@ async def test_lifespan_drains_both_workers_on_early_exit(_apple_scim_enabled, m
         finally:
             stopped.add("scim")
 
-    monkeypatch.setattr(main, "delivery_loop", deliver)
-    monkeypatch.setattr(main, "_apple_scim_sync_loop", sync)
-    with pytest.raises(exit_error):
+    failure = exit_error()
+
+    async def interrupt_lifespan():
         async with main.lifespan(main.app):
             await asyncio.sleep(0)
-            raise exit_error
+            raise failure
+
+    monkeypatch.setattr(main, "delivery_loop", deliver)
+    monkeypatch.setattr(main, "_apple_scim_sync_loop", sync)
+    with pytest.raises(exit_error) as caught:
+        await interrupt_lifespan()
+    assert caught.value is failure
     assert stopped == {"outbox", "scim"}
 
 
