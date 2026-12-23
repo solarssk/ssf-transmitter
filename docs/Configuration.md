@@ -52,7 +52,7 @@ Older deployments that still use `X-Authentik-Signature` must keep `SSF_WEBHOOK_
 |---|---|---|
 | `SSF_FORWARDED_ALLOW_IPS` | `127.0.0.1` | Trusted reverse-proxy IPs/CIDRs for `X-Forwarded-For` (Uvicorn). **Set to your proxy subnet** when behind NPM/Caddy/Traefik. |
 | `SSF_ALLOWED_RECEIVER_HOSTS` | unset | Comma-separated allowlist of receiver hostnames for stream `endpoint_url`. Unset = any public host (private IPs always blocked). |
-| `SSF_TOKEN_ENCRYPTION_KEY` | unset | Dedicated Fernet key for receiver tokens and queued signed SETs in SQLite. When unset, derived from `SSF_MANAGEMENT_TOKEN`. See [Key Management](Key-Management.md). |
+| `SSF_TOKEN_ENCRYPTION_KEY` | unset | Dedicated Fernet key for Apple SCIM credentials, receiver tokens and queued signed SETs in SQLite. When unset, derived from `SSF_MANAGEMENT_TOKEN`. See [Key Management](Key-Management.md). |
 | `SSF_PII_PEPPER` | unset | HMAC key for log pseudonymisation. Falls back to `SSF_MANAGEMENT_TOKEN` with a startup warning. |
 | `SSF_ENABLE_OPENAPI` | `false` | Expose `/docs`, `/redoc`, `/openapi.json` (dev/trusted LAN only) |
 

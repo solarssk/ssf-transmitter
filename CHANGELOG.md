@@ -9,6 +9,9 @@ Versioning: [Semantic Versioning](https://semver.org/)
 
 ## [Unreleased]
 
+### Security
+- Encrypt Apple SCIM grants in SQLite. Startup migrates existing credentials automatically. Back up the database and preserve the current key source. See [key management](docs/Key-Management.md#apple-scim-credentials) before rollback.
+
 ### Changed
 - Duplicate stream registration returns 409. Update existing streams with PATCH. Disabling a stream clears pending deliveries. Pause it to hold the queue.
 - Stop advertising unsupported subject operations and return 501 on the old routes. Ignore unsupported requested events when computing delivery.

@@ -35,7 +35,7 @@ from app.config import settings
 from app.scim.apple import AppleUserListError, sync_users
 from app.scim.authentik import get_users
 from app.scim.coordination import AppleScimBusy, scim_operation, token_lock
-from app.scim.token import APPLE_TOKEN_URL, get_valid_access_token, load_tokens, save_tokens
+from app.scim.token import APPLE_TOKEN_URL, get_valid_access_token, load_tokens, save_tokens, valid_grant
 from app.security.http_logging import json_key_summary, response_metadata
 from app.security.log_sanitize import sanitize_for_log
 
@@ -220,8 +220,14 @@ async def _exchange_authorization_code_locked(code: str) -> tuple[int, bool]:
             detail=f"Apple token endpoint returned {resp.status_code}",
         )
 
-    data = resp.json()
-    access_token = data.get("access_token")
+    try:
+        data = resp.json()
+    except ValueError:
+        raise HTTPException(status_code=502, detail="Invalid Apple token response") from None
+    if not valid_grant(data):
+        logger.error("Apple SCIM: invalid grant %s", json_key_summary(data))
+        raise HTTPException(status_code=502, detail="Apple did not return a valid access_token or refresh_token")
+    access_token = data["access_token"]
     refresh_token = data.get("refresh_token")
     # Validate expires_in the same way token.py does — guard against Apple
     # returning a non-integer or non-positive value.
@@ -236,10 +242,6 @@ async def _exchange_authorization_code_locked(code: str) -> tuple[int, bool]:
             raw_expires,
         )
         expires_in = 3600
-
-    if not access_token:
-        logger.error("Apple SCIM: token exchange response missing access_token %s", json_key_summary(data))
-        raise HTTPException(status_code=502, detail="Apple did not return an access_token")
 
     await save_tokens(access_token, refresh_token, expires_in)
     logger.info(

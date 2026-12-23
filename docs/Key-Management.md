@@ -74,3 +74,26 @@ stack.env                 → all tokens (secure store, not in git)
 ```
 
 Restore both volumes together when migrating hosts.
+
+
+## Apple SCIM credentials
+
+Back up the stopped service's database, key volume and configuration together
+before upgrading from 0.6.1. Preserve the existing encryption key source.
+The first startup migrates stored Apple access and refresh tokens in a
+transaction, even when SCIM is temporarily off. Existing backups and
+filesystem snapshots can still contain the original values. Restrict access
+and protect the backup storage.
+
+Check authenticated `GET /apple-scim/status` after restart. If the stored grant
+cannot be read, sync stops and returns no credentials. Restore the original
+key source before considering reauthorization. A fresh authorization replaces
+the entire grant. A normal refresh keeps the previous refresh token when Apple
+omits a replacement.
+
+For rollback, stop the service and restore the old image with the matching
+pre-upgrade backup. Restoring SQLite loses later queued events. Older images
+cannot read encrypted grants and may require a new Apple authorization,
+especially after refresh token rotation. A grant issued on the old image
+takes precedence on a subsequent upgrade. Never run both versions against
+the same database concurrently.

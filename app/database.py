@@ -157,10 +157,54 @@ def _create_file_exclusive(path: str, mode: int) -> None:
     os.close(fd)
 
 
+async def write_apple_credentials(
+    db: aiosqlite.Connection, access: str, refresh: str | None, expires_at: int, updated_at: int
+) -> None:
+    """Replace the grant as a single encrypted record in the caller's transaction."""
+    payload = json.dumps({"access_token": access, "refresh_token": refresh})
+    await db.execute(
+        """
+        INSERT INTO apple_scim_credentials (id, payload, expires_at, updated_at)
+        VALUES (1, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          payload = excluded.payload,
+          expires_at = excluded.expires_at,
+          updated_at = excluded.updated_at
+        """,
+        (encrypt_sensitive_data(payload), expires_at, updated_at),
+    )
+
+
+async def _init_apple_credentials(db: aiosqlite.Connection) -> None:
+    """Migrate the v0.6.1 table atomically, even when SCIM is temporarily off."""
+    await db.execute("PRAGMA secure_delete = ON")
+    await db.execute(_BEGIN_IMMEDIATE)
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS apple_scim_credentials (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          payload TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    legacy = await db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='apple_scim_tokens'")
+    if await legacy.fetchone():
+        cursor = await db.execute(
+            "SELECT access_token, refresh_token, expires_at, updated_at FROM apple_scim_tokens WHERE id = 1"
+        )
+        row = await cursor.fetchone()
+        if row is not None:
+            # A fresh authorization on an older image supersedes the pre-rollback grant.
+            await write_apple_credentials(db, *row)
+        await db.execute("DROP TABLE apple_scim_tokens")
+
+
 async def init_db() -> None:
     """Create all database tables if they do not already exist.
 
-    Security note: receiver tokens and signed SET payloads are encrypted at
+    Security note: receiver tokens, Apple credentials and signed SET payloads are encrypted at
     rest (Fernet) in SQLite. Protect the /app/data volume: restrict container
     host-path mounts to root-only, use encrypted storage at the volume level
     if your threat model requires it, and never expose it via network shares.
@@ -198,17 +242,7 @@ async def init_db() -> None:
             )
             """
         )
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS apple_scim_tokens (
-              id            INTEGER PRIMARY KEY,
-              access_token  TEXT NOT NULL,
-              refresh_token TEXT,
-              expires_at    INTEGER NOT NULL,
-              updated_at    INTEGER NOT NULL
-            )
-            """
-        )
+        await _init_apple_credentials(db)
         # Runtime settings — key/value store for configuration that can be
         # changed without a container restart.  Reserved for the v1.x admin UI.
         # Values are JSON-encoded so they can hold strings, booleans, lists, etc.
