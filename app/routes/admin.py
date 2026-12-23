@@ -86,7 +86,13 @@ def _login_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> None:
             return RedirectResponse(landing + "/login", status_code=303)
         return dashboard(cfg, session)
 
-    @router.get("/login")
+    @router.get(
+        "/login",
+        responses={
+            429: {"description": "Rate limit exceeded"},
+            502: {"description": "Identity provider unavailable"},
+        },
+    )
     @limiter.limit("10/minute")
     async def login(request: Request) -> Response:
         response = Response(status_code=303)
@@ -103,7 +109,17 @@ def _login_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> None:
             raise HTTPException(502, "Sign-in unavailable") from None
         return response
 
-    @router.get("/oidc/callback")
+    @router.get(
+        "/oidc/callback",
+        responses={
+            400: {"description": "Invalid or expired sign-in"},
+            401: {"description": "Console sign-in required or failed"},
+            403: {"description": "Access or CSRF validation denied"},
+            409: {"description": "Configuration changed"},
+            429: {"description": "Rate limit exceeded"},
+            503: {"description": "Service or configuration unavailable"},
+        },
+    )
     @limiter.limit("20/minute")
     async def callback(request: Request) -> Response:
         try:
@@ -115,13 +131,26 @@ def _login_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> None:
 
 
 def _read_routes(router: APIRouter, cfg: Settings) -> None:
-    @router.get("/session")
+    @router.get(
+        "/session",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            429: {"description": "Rate limit exceeded"},
+        },
+    )
     @limiter.limit("60/minute")
     async def session_info(request: Request) -> dict[str, str]:
         session = require_session(request)
         return {"role": session.role.value, "csrf": session.csrf}
 
-    @router.get("/overview")
+    @router.get(
+        "/overview",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            429: {"description": "Rate limit exceeded"},
+            503: {"description": "Service or configuration unavailable"},
+        },
+    )
     @limiter.limit("30/minute")
     async def overview(request: Request) -> Overview:
         require_session(request)
@@ -131,7 +160,15 @@ def _read_routes(router: APIRouter, cfg: Settings) -> None:
             logger.warning("Console overview unavailable")
             raise HTTPException(503, "Unable to load current service data") from None
 
-    @router.get("/settings")
+    @router.get(
+        "/settings",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            403: {"description": "Access or CSRF validation denied"},
+            429: {"description": "Rate limit exceeded"},
+            503: {"description": "Service or configuration unavailable"},
+        },
+    )
     @limiter.limit("30/minute")
     async def console_settings(request: Request) -> runtime_settings.Snapshot:
         if require_session(request).role is not Role.ADMIN:
@@ -143,7 +180,19 @@ def _read_routes(router: APIRouter, cfg: Settings) -> None:
 
 
 def _settings_route(router: APIRouter) -> None:
-    @router.patch("/settings")
+    @router.patch(
+        "/settings",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            403: {"description": "Access or CSRF validation denied"},
+            409: {"description": "Configuration changed"},
+            413: {"description": "Request too large"},
+            415: {"description": "Expected JSON"},
+            422: {"description": "Invalid sync settings"},
+            429: {"description": "Rate limit exceeded"},
+            503: {"description": "Service or configuration unavailable"},
+        },
+    )
     @limiter.limit("10/minute")
     async def update_settings(request: Request) -> runtime_settings.Snapshot:
         if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
@@ -175,7 +224,15 @@ def _settings_route(router: APIRouter) -> None:
 def _session_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> None:
     landing = cfg.public_url("/admin")
 
-    @router.post("/logout")
+    @router.post(
+        "/logout",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            403: {"description": "Access or CSRF validation denied"},
+            413: {"description": "Request too large"},
+            429: {"description": "Rate limit exceeded"},
+        },
+    )
     @limiter.limit("20/minute")
     async def logout(request: Request) -> Response:
         await require_write(request, admin=False)
@@ -183,7 +240,16 @@ def _session_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> Non
         sessions.logout(response, request.cookies[SESSION_COOKIE], request.cookies.get(LOGIN_COOKIE, ""))
         return response
 
-    @router.post("/apple-scim/authorize")
+    @router.post(
+        "/apple-scim/authorize",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            403: {"description": "Access or CSRF validation denied"},
+            413: {"description": "Request too large"},
+            429: {"description": "Rate limit exceeded"},
+            503: {"description": "Service or configuration unavailable"},
+        },
+    )
     @limiter.limit("5/minute")
     async def connect_apple(request: Request) -> Response:
         session = await require_write(request)
