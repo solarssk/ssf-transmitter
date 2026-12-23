@@ -12,8 +12,10 @@ queues the signed SET in encrypted SQLite storage until it can be delivered to o
 receiver (typically Apple Business Manager). Optionally, it also syncs a user directory from
 Authentik to Apple via SCIM.
 The optional [operator console](../Admin-OIDC.md) shows service status and
-aggregate delivery and sync results. Administrators can also manage directory
-settings and start Apple authorization.
+aggregate delivery and sync results. Administrators can manage the stream,
+webhook, login settings and directory connection. The console returns
+the receiver host and audience to administrators. It omits receiver tokens,
+webhook credentials and OIDC secrets.
 
 ## Data processed
 
@@ -58,7 +60,10 @@ determination belongs to the operator, not this document.
 
 ## Retention
 
-The console keeps OIDC sessions in worker memory for up to 30 minutes. SQLite
+The console keeps OIDC sessions in worker memory for up to 30 minutes.
+The last webhook arrival time and request counter stay in worker memory.
+SQLite stores webhook and OIDC overrides encrypted with the receiver-token
+key until replaced. They persist after disabling the console. SQLite
 retains the latest 500 settings changes with field names, timestamps and a
 pseudonymous actor. It retains up to 500 sync results and 500 delivery results
 without user records or event payloads. The browser stores the selected theme

@@ -15,7 +15,10 @@ from app.admin_sessions import Role, Session
 from app.config import Settings
 
 _UI = Path(__file__).parent / "static" / "console"
-_STYLE = (_UI / "console.css").read_text(encoding="utf-8")
+_STYLE = "".join((_UI / file).read_text(encoding="utf-8") for file in ("console.css", "integrations.css"))
+_ICONS = (_UI / "icons.svg").read_text(encoding="utf-8")
+_CONTROLS = (_UI / "integrations.html").read_text(encoding="utf-8")
+_LOGIC = (_UI / "integrations.js").read_text(encoding="utf-8")
 _SCRIPT = (_UI / "console.js").read_text(encoding="utf-8")
 _DASHBOARD = Template((_UI / "dashboard.html").read_text(encoding="utf-8"))
 _THEME = """let preferred = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
@@ -78,6 +81,8 @@ def dashboard(cfg: Settings, session: Session) -> HTMLResponse:
         else ""
     )
     content = _DASHBOARD.substitute(
+        icons=_ICONS,
+        controls=_CONTROLS if session.role is Role.ADMIN else "",
         brand=_BRAND,
         admin="true" if session.role is Role.ADMIN else "false",
         root=root,
@@ -87,4 +92,8 @@ def dashboard(cfg: Settings, session: Session) -> HTMLResponse:
         csrf=hidden,
         connect=connect,
     )
-    return _page(content, script=_SCRIPT, apple=cfg.apple_scim_authorize_url if can_connect else "")
+    return _page(
+        content,
+        script=_SCRIPT.replace("/* integrations */", _LOGIC if session.role is Role.ADMIN else ""),
+        apple=cfg.apple_scim_authorize_url if can_connect else "",
+    )

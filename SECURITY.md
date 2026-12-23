@@ -41,7 +41,13 @@ validation. Only an administrator can initiate the Apple handoff, and the callba
 checks the originating session. Only administrators can read or change the four
 directory options through `/admin/settings`. Writes require the current revision
 and explicit confirmation of any group scope change. Environment overrides stay
-locked. The audit log records changed field names and a pseudonymous actor.
+locked for directory sync. Administrators can also manage the active stream,
+rotate or pause webhook intake and change login settings. Treat this role
+as trusted to redirect security events. Restrict destinations with
+`SSF_ALLOWED_RECEIVER_HOSTS`. Replacing a destination requires a fresh
+credential. OIDC changes require a successful administrator callback in
+the initiating session on the deployment's trusted origin.
+The audit log records changed field names or actions and a pseudonymous actor.
 Limit reverse proxy access and redact query strings.
 
 ### Public endpoints (no authentication required)

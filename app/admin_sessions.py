@@ -7,9 +7,13 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, Request
 from starlette.responses import Response
+
+if TYPE_CHECKING:
+    from app.admin_oidc import Provider
 
 _LOGIN_TTL = 300
 _SESSION_TTL = 1800
@@ -56,12 +60,20 @@ def _matches(expected: str, supplied: str) -> bool:
 
 
 @dataclass(frozen=True, repr=False)
+class LoginTrial:
+    provider: Provider
+    revision: str
+    operator: Session
+
+
+@dataclass(frozen=True, repr=False)
 class Login:
     expires: float
     order: int
     state: str = field(default_factory=_random_value)
     nonce: str = field(default_factory=_random_value)
     verifier: str = field(default_factory=_random_value)
+    trial: LoginTrial | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -95,7 +107,14 @@ class Sessions:
         self._cutoff = 0
         self._decisions: dict[str, tuple[int, int, float]] = {}
 
-    def begin(self, response: Response, previous: str = "") -> Login:
+    def reset_grants(self, grants: Grants) -> None:
+        self.grants = grants
+        self._active.clear()
+        self._pending.clear()
+        self._decisions.clear()
+        self._cutoff = self._order
+
+    def begin(self, response: Response, previous: str = "", *, trial: LoginTrial | None = None) -> Login:
         now = time.monotonic()
         self._pending.pop(previous, None)
         self._pending = {k: v for k, v in self._pending.items() if v.expires > now}
@@ -104,7 +123,7 @@ class Sessions:
             del self._pending[next(iter(self._pending))]
         browser = _random_value()
         self._order += 1
-        login = Login(now + _LOGIN_TTL, self._order)
+        login = Login(now + _LOGIN_TTL, self._order, trial=trial)
         self._pending[browser] = login
         _set_cookie(response, LOGIN_COOKIE, browser, _LOGIN_TTL)
         return login
@@ -121,7 +140,8 @@ class Sessions:
         if login.expires <= time.monotonic():
             return None
         # A failed exchange or a removed group must not leave the old session usable.
-        self._active.pop(current, None)
+        if login.trial is None:
+            self._active.pop(current, None)
         return login
 
     def _accept_decision(self, subject: str, issued_at: int, login: Login, now: float) -> bool:

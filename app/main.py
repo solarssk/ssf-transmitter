@@ -18,6 +18,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 import app.config as config
+from app.admin_integrations import Integrations
 from app.admin_oidc import Provider
 from app.admin_sessions import Sessions
 from app.config import configure_logging, settings
@@ -122,7 +123,15 @@ async def lifespan(app: FastAPI):
     """Run startup preflight, initialize keys/DB, and manage background tasks."""
     run_preflight_checks()  # logs ✅/⚠️/❌ for each check; exits with 0 if any ❌
     ensure_keys()
-    await init_db()
+    overrides = await init_db()
+    integrations: Integrations = app.state.integrations
+    integrations.restore(
+        overrides or {},
+        deployment_login=os.getenv("SSF_ADMIN_USE_ENV", "").lower() == "true",
+        deployment_webhook=os.getenv("SSF_WEBHOOK_USE_ENV", "").lower() == "true",
+    )
+    if integrations.provider:
+        app.state.admin_sessions.grants = integrations.provider.grants
     quarantine_undecryptable_receiver_tokens()
 
     set_delivery_stop = asyncio.Event()
@@ -198,11 +207,12 @@ def create_app() -> FastAPI:
     application.include_router(webhook.router)
     application.include_router(apple_scim.router)
     provider = Provider.from_env(cfg)
+    application.state.integrations = Integrations(provider, cfg)
     application.state.admin_sessions = None
     if provider is not None:
         sessions = Sessions(provider.grants)
         application.state.admin_sessions = sessions
-        application.include_router(admin.console_router(provider, sessions, cfg))
+        application.include_router(admin.console_router(sessions, cfg))
     root.register_exception_handlers(application)
     return application
 

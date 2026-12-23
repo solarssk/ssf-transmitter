@@ -1,3 +1,4 @@
+$icons
 <a class="skip" href="#workspace">Skip to content</a>
 <header>
   <div class="wrap bar">
@@ -10,20 +11,18 @@
     <form id="logout" method="post" action="$root/logout">$csrf<button class="quiet">Sign out</button></form>
   </div>
   <div class="wrap tabs" role="tablist" aria-label="Console">
-    <button role="tab" id="tab-overview" aria-controls="overview" aria-selected="true">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overview
-    </button>
-    <button role="tab" id="tab-deliveries" aria-controls="deliveries" aria-selected="false" tabindex="-1">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg>Deliveries
-    </button>
-    <button role="tab" id="tab-directory" aria-controls="directory" aria-selected="false" tabindex="-1">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 0 1 14-4l2 3m0-6v6h-6m6 5a8 8 0 0 1-14 4l-2-3m0 6v-6h6"/></svg>Directory sync
-    </button>
+    <button role="tab" id="tab-overview" aria-controls="overview" aria-selected="true"><svg aria-hidden="true"><use href="#i-layout-dashboard"/></svg>Overview</button>
+    <button role="tab" id="tab-stream" aria-controls="stream" aria-selected="false" tabindex="-1" data-manage hidden><svg aria-hidden="true"><use href="#i-route"/></svg>SSF stream</button>
+    <button role="tab" id="tab-hook" aria-controls="hook" aria-selected="false" tabindex="-1" data-manage hidden><svg aria-hidden="true"><use href="#i-webhook"/></svg>Webhook</button>
+    <button role="tab" id="tab-deliveries" aria-controls="deliveries" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-send"/></svg>Deliveries</button>
+    <button role="tab" id="tab-directory" aria-controls="directory" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-users"/></svg>Directory sync</button>
+    <button role="tab" id="tab-access" aria-controls="access" aria-selected="false" tabindex="-1" data-manage hidden><svg aria-hidden="true"><use href="#i-shield-lock"/></svg>OIDC</button>
   </div>
 </header>
-<main id="workspace" class="wrap" tabindex="-1" data-overview="$root/overview" data-settings="$root/settings" data-admin="$admin">
+<main id="workspace" class="wrap" tabindex="-1" data-connections="$root/connections" data-receiver="$root/receiver" data-webhook="$root/webhook" data-probe="$root/webhook-test" data-oidc="$root/oidc" data-overview="$root/overview" data-settings="$root/settings" data-admin="$admin">
   <div class="heading">
     <h1 id="title">Overview</h1>
+    <button id="setup" hidden><svg aria-hidden="true"><use href="#i-list-check"/></svg><span id="setup-label">Setup guide</span></button>
     <span id="freshness" role="status">Loading…</span>
     <button id="refresh" class="icon" aria-label="Refresh status" title="Refresh status">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg>
@@ -33,16 +32,19 @@
   <p id="notice" role="alert" hidden></p>
   <a id="login" class="button primary" href="$root/login" hidden>Sign in again</a>
   <div id="snapshot" hidden>
+    $controls
     <section role="tabpanel" id="overview" aria-labelledby="tab-overview" tabindex="0">
       <div class="panel">
         <h2>Service status</h2>
         <div class="status-row"><div><h3>Event stream</h3><p id="stream-help"></p></div>
-          <span id="state"></span><a href="$discovery" target="_blank" rel="noopener">Discovery ↗</a></div>
+          <span id="state"></span><a id="open-stream" href="#stream" hidden>Manage stream</a><a id="discovery" href="$discovery" target="_blank" rel="noopener">Discovery ↗</a></div>
+        <div class="status-row" id="hook-overview" hidden><div><h3>Authentik webhook</h3><p id="hook-help"></p></div>
+          <span id="hook-state"></span><a href="#hook">Manage webhook</a></div>
         <div class="status-row"><div><h3>Delivery queue</h3><p id="queue-help"></p></div>
           <span id="queue-state"></span><a href="#deliveries">View deliveries</a></div>
         <div class="status-row"><div><h3>Apple Business Manager</h3><p id="sync-help"></p></div>
           <span id="sync"></span><a href="#directory" id="open-directory">Directory sync</a></div>
-        <div class="foot issuer"><span>SSF issuer</span><code>$issuer</code></div>
+        <div class="foot issuer"><span>SSF issuer</span><code id="issuer">$issuer</code></div>
       </div>
       <div class="panel"><h2>Recent activity</h2><ul id="activity"></ul></div>
     </section>
@@ -123,6 +125,9 @@
         <div class="panel runs"><h2>Sync history</h2><ul id="runs"></ul></div>
       </div>
     </section>
+    <div id="guide-nav" hidden>
+      <button id="previous">Back</button><p id="step-help"></p><button id="continue" class="primary">Continue</button>
+    </div>
   </div>
 </main>
 <dialog id="review" aria-labelledby="review-title">

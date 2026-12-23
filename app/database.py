@@ -201,7 +201,7 @@ async def _init_apple_credentials(db: aiosqlite.Connection) -> None:
         await db.execute("DROP TABLE apple_scim_tokens")
 
 
-async def init_db() -> None:
+async def init_db() -> dict[str, str]:
     """Create all database tables if they do not already exist.
 
     Security note: receiver tokens, Apple credentials and signed SET payloads are encrypted at
@@ -292,7 +292,11 @@ async def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_set_outbox_due ON set_outbox(status, next_attempt_at, created_at)"
         )
         await db.commit()
+        overrides = await db.execute_fetchall(
+            "SELECT key, value FROM runtime_settings WHERE key IN ('console.oidc', 'console.webhook')"
+        )
     logger.info("Initialized SQLite database at %s", settings.database_path)
+    return {row[0]: row[1] for row in overrides}
 
 
 def prepare_stream(payload: dict[str, Any]) -> Stream:
@@ -327,10 +331,34 @@ def prepare_stream(payload: dict[str, Any]) -> Stream:
     )
 
 
-async def save_stream(stream: Stream, *, require_empty: bool = False) -> None:
+@dataclass(frozen=True, repr=False)
+class ConsoleEdit:
+    stream: Stream | None
+    pending: int | None
+    actor: str
+    action: str
+
+    async def validate_and_audit(self, db: aiosqlite.Connection) -> None:
+        """Compare again inside the write transaction after any network verification."""
+        from app.runtime_settings import audit_change
+
+        db.row_factory = aiosqlite.Row
+        rows = list(await db.execute_fetchall("SELECT * FROM streams ORDER BY created_at DESC LIMIT 1"))
+        if (_row_to_stream(rows[0]) if rows else None) != self.stream:
+            raise StreamChangedError
+        if self.pending is not None:
+            counts = list(await db.execute_fetchall("SELECT COUNT(*) FROM set_outbox WHERE status = 'pending'"))
+            if counts[0][0] != self.pending:
+                raise StreamChangedError
+        await audit_change(db, self.actor, ["stream." + self.action], int(time.time()))
+
+
+async def save_stream(stream: Stream, *, require_empty: bool = False, edit: ConsoleEdit | None = None) -> None:
     """Atomically replace the stored stream with an already prepared candidate."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
         await db.execute(_BEGIN_IMMEDIATE)
+        if edit:
+            await edit.validate_and_audit(db)
         if require_empty:
             current = await db.execute("SELECT 1 FROM streams LIMIT 1")
             if await current.fetchone():
@@ -407,10 +435,14 @@ async def _update_pending_deliveries(
         )
 
 
-async def update_stream(payload: dict[str, Any], *, expected_id: str | None = None) -> Stream | None:
+async def update_stream(
+    payload: dict[str, Any], *, expected_id: str | None = None, edit: ConsoleEdit | None = None
+) -> Stream | None:
     """Update fields on the existing stream; returns None if no stream exists."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
         await db.execute(_BEGIN_IMMEDIATE)
+        if edit:
+            await edit.validate_and_audit(db)
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM streams ORDER BY created_at DESC LIMIT 1")
         row = await cursor.fetchone()
@@ -483,10 +515,12 @@ async def delete_stream() -> bool:
     return await delete_stream_by_id(stream.stream_id)
 
 
-async def delete_stream_by_id(stream_id: str) -> bool:
+async def delete_stream_by_id(stream_id: str, *, edit: ConsoleEdit | None = None) -> bool:
     """Delete a specific stream by ID; returns True if deleted, False if not found."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
         await db.execute(_BEGIN_IMMEDIATE)
+        if edit:
+            await edit.validate_and_audit(db)
         cursor = await db.execute("DELETE FROM streams WHERE stream_id = ?", (stream_id,))
         if cursor.rowcount > 0:
             await db.execute("DELETE FROM set_outbox WHERE stream_id = ? AND status = 'pending'", (stream_id,))

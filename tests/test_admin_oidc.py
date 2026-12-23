@@ -380,8 +380,8 @@ def test_browser_landing_and_console_policy(browser, provider):
     assert nonce not in browser.get(CONSOLE).text
     assert CONSOLE + "/overview" in page.text
     assert BASE + "/.well-known/ssf-configuration" in page.text
-    assert page.text.count('<button role="tab"') == 3
-    assert page.text.count('<section role="tabpanel"') == 3
+    assert page.text.count('<button role="tab"') == 6
+    assert page.text.count('<section role="tabpanel"') == 6
     assert 'id="editor"' in page.text
     assert 'id="authorize"' in page.text
     assert page.headers["cache-control"] == "no-store"
@@ -539,3 +539,206 @@ def test_unavailable_directory_settings_return_generic_error(settings_client, pr
     ):
         assert response.status_code == 503
         assert "private-error" not in response.text
+
+
+CONNECTIONS = CONSOLE + "/connections"
+RECEIVER = CONSOLE + "/receiver"
+HOOK = CONSOLE + "/webhook"
+TRIAL = CONSOLE + "/oidc"
+
+
+def _admin_headers(client, provider):
+    assert provider.login(client).status_code == 303
+    return {CSRF: client.get(SESSION).json()["csrf"]}
+
+
+def test_connections_require_admin_session_and_csrf(settings_client, provider):
+    client = settings_client
+    assert client.get(CONNECTIONS).status_code == 401
+    provider.claims["groups"] = [VIEWER]
+    viewer = _admin_headers(client, provider)
+    assert client.get(CONNECTIONS).status_code == 403
+    assert 'id="receiver-form"' not in client.get(CONSOLE).text
+    for url in (RECEIVER, HOOK, HOOK + "-test", TRIAL):
+        assert client.patch(url, json={}, headers=viewer).status_code == 403
+    provider.claims["groups"] = [ADMIN]
+    headers = _admin_headers(client, provider)
+    for url in (RECEIVER, HOOK, HOOK + "-test", TRIAL):
+        assert client.patch(url, json={}).status_code == 403
+        assert client.patch(url, json={"unknown": "private-test-value"}, headers=headers).status_code == 422
+        assert client.patch(url, json={"revision": "a" * 17000}, headers=headers).status_code == 413
+        assert client.patch(url, content=b"{}", headers=headers).status_code == 415
+
+
+def test_receiver_lifecycle_and_verification(settings_client, provider, monkeypatch, caplog):
+    client = settings_client
+    headers = _admin_headers(client, provider)
+
+    def state():
+        return client.get(CONNECTIONS).json()["receiver"]
+
+    def change(action, **values):
+        return client.patch(
+            RECEIVER, json={"revision": state()["revision"], "action": action, **values}, headers=headers
+        )
+
+    secret = "synthetic-receiver-credential"
+    proposal = {
+        "endpoint": "https://receiver.example.org/notify",
+        "audience": "apple",
+        "token": secret,
+        "events": state()["supported"],
+    }
+    push = AsyncMock(return_value=False)
+    monkeypatch.setattr("app.routes.streams.push_verification_set", push)
+    assert change("register", **{**proposal, "endpoint": "http://127.0.0.1/"}).status_code == 422
+    push.assert_not_called()
+    assert change("register", **proposal).status_code == 502
+    assert state()["status"] is None
+    push.return_value = True
+    assert change("register", **proposal).status_code == 200
+    assert state()["status"] == "enabled"
+    previous = state()["revision"]
+    assert change("edit", audience="updated", events=state()["events"][:1]).status_code == 200
+    assert change("verify").status_code == 200
+    assert push.await_args.args[0].endpoint_token == secret
+    assert (
+        change("edit", endpoint="https://other.example.org/", audience="apple", events=state()["events"]).status_code
+        == 422
+    )
+    assert change("pause").status_code == 200
+    assert state()["status"] == "paused"
+    assert client.patch(RECEIVER, json={"revision": previous, "action": "resume"}, headers=headers).status_code == 409
+    assert change("resume").status_code == 200
+    assert change("delete", confirm=True, pending=10).status_code == 409
+    assert change("delete").status_code == 409
+    assert change("delete", confirm=True).status_code == 200
+    assert state()["status"] is None
+    assert secret not in client.get(CONNECTIONS).text + caplog.text
+
+
+def test_receiver_compare_again_after_verification(settings_client, provider, monkeypatch):
+    from app import database
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    state = client.get(CONNECTIONS).json()["receiver"]
+
+    async def concurrent(stream):
+        await database.save_stream(replace(stream, aud="other"))
+        return True
+
+    monkeypatch.setattr("app.routes.streams.push_verification_set", concurrent)
+    payload = {
+        "revision": state["revision"],
+        "action": "register",
+        "audience": "new",
+        "endpoint": "https://receiver.example.org/events",
+        "events": state["supported"],
+    }
+    assert client.patch(RECEIVER, json=payload, headers=headers).status_code == 409
+    assert client.get(CONNECTIONS).json()["receiver"]["audience"] == "other"
+
+
+def test_hook_rotation_persistence_and_local_probe(settings_client, provider, caplog):
+    import asyncio
+
+    from app import database
+    from app.admin_integrations import Integrations
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+
+    def state():
+        return client.get(CONNECTIONS).json()["webhook"]
+
+    def check():
+        return client.patch(HOOK + "-test", headers=headers, json={"revision": state()["revision"]})
+
+    assert check().status_code == 200
+    assert state()["received"] is None
+    value = "synthetic-credential-for-webhook-testing"
+    payload = {"revision": state()["revision"], "mode": "bearer", "enabled": True}
+    for secret in (None, "short", config.settings.ssf_management_token):
+        assert client.patch(HOOK, json={**payload, "credential": secret}, headers=headers).status_code == 422
+    assert client.patch(HOOK, json={**payload, "credential": value}, headers=headers).status_code == 200
+    assert client.patch(HOOK, json=payload, headers=headers).status_code == 409
+    assert check().status_code == 200
+    assert state()["received"] is None
+    assert client.post(state()["url"], json={}).status_code == 401
+    auth = {"Authorization": "Bearer " + value}
+    assert client.post(state()["url"], headers=auth, json={}).status_code == 200
+    assert state()["sequence"] == 1
+    assert state()["received"] is not None
+    payload.update(revision=state()["revision"], enabled=False)
+    assert client.patch(HOOK, json=payload, headers=headers).status_code == 200
+    assert check().status_code == 422
+    assert client.post(state()["url"], headers=auth, json={}).status_code == 503
+    rows = asyncio.run(database.init_db())
+    restored = Integrations(None, config.settings)
+    restored.restore(rows, deployment_login=False, deployment_webhook=True)
+    assert restored.webhook.enabled and restored.webhook.mode == "hmac"
+    restored.restore(rows, deployment_login=False)
+    assert not restored.webhook.enabled and restored.webhook.credential == value
+    assert value not in client.get(CONNECTIONS).text + caplog.text + str(rows)
+    with pytest.raises(RuntimeError):
+        restored.restore({"console.webhook": "broken"}, deployment_login=False)
+
+
+def test_oidc_trial_only_commits_after_admin_callback(settings_client, provider, caplog):
+    import asyncio
+
+    from app import database
+    from app.admin_integrations import Integrations
+    from app.admin_oidc import Provider
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    old = client.get(CONNECTIONS).json()["oidc"]
+    secret = "synthetic-rotated-oidc-secret"
+    payload = {**old, "admin_group": "new-admin", "client_secret": secret}
+    del payload["callback"]
+    for change in (
+        {"issuer": "https://other.example.org/application/o/console/"},
+        {"viewer_group": "new-admin"},
+        {"client_id": "changed", "client_secret": None},
+    ):
+        assert client.patch(TRIAL, json={**payload, **change}, headers=headers).status_code == 422
+
+    def trial():
+        response = client.patch(TRIAL, json=payload, headers=headers)
+        assert response.status_code == 200
+        assert secret not in response.text
+        provider.params = {k: v[0] for k, v in parse_qs(urlsplit(response.json()["url"]).query).items()}
+        return {"code": "private-code", "state": provider.params["state"]}
+
+    assert client.get(CALLBACK, params=trial()).status_code == 403
+    assert client.get(CONNECTIONS).json()["oidc"] == old
+    provider.claims["groups"] = ["new-admin"]
+    params = trial()
+    assert "console.oidc" not in asyncio.run(database.init_db())
+    assert client.get(CALLBACK, params=params).status_code == 303
+    assert client.get(SESSION).status_code == 401
+    assert client.get(CALLBACK, params=params).status_code == 400
+    assert provider.login(client).status_code == 303
+    assert client.get(CONNECTIONS).json()["oidc"]["admin_group"] == "new-admin"
+    rows = asyncio.run(database.init_db())
+    assert secret not in str(rows) + client.get(CONNECTIONS).text + caplog.text
+    restored = Integrations(Provider.from_env(config.settings), config.settings)
+    restored.restore(rows, deployment_login=True)
+    assert restored.provider.grants.admin_group == ADMIN
+    restored.restore(rows, deployment_login=False)
+    assert restored.provider.grants.admin_group == "new-admin"
+    assert restored.provider.client_secret == secret
+
+
+def test_trial_bound_to_original_session(settings_client, provider):
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    data = client.get(CONNECTIONS).json()["oidc"]
+    del data["callback"]
+    attempt = client.patch(TRIAL, json=data, headers=headers)
+    state = parse_qs(urlsplit(attempt.json()["url"]).query)["state"][0]
+    client.cookies.delete(SESSION_COOKIE)
+    assert client.get(CALLBACK, params={"code": "private-code", "state": state}).status_code == 401
+    assert len(provider.exchanges) == 1

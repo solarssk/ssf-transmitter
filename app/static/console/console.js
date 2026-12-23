@@ -4,7 +4,9 @@ const el = id => document.getElementById(id);
 const text = (id, value) => { el(id).textContent = value; };
 const workspace = el("workspace");
 const admin = workspace.dataset.admin === "true";
-const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+const allTabs = Array.from(document.querySelectorAll('[role="tab"]'));
+for (const tab of allTabs) tab.hidden = !admin && tab.hasAttribute("data-manage");
+let tabs = allTabs.filter(tab => !tab.hidden);
 const review = el("review");
 const editor = el("editor");
 const theme = el("theme");
@@ -28,6 +30,7 @@ theme.onclick = () => {
 };
 
 function selectTab(name) {
+  if (admin && name !== "hook" && listener) stopListening();
   const active = tabs.find(tab => tab.getAttribute("aria-controls") === name) || tabs[0];
   for (const tab of tabs) {
     const selected = tab === active;
@@ -40,6 +43,7 @@ function selectTab(name) {
 }
 for (const [index, tab] of tabs.entries()) {
   tab.onclick = () => {
+    if (admin && step >= 0) guide(-1);
     const name = tab.getAttribute("aria-controls");
     selectTab(name);
     if (location.hash !== "#" + name) {
@@ -55,7 +59,11 @@ for (const [index, tab] of tabs.entries()) {
     target.click();
   };
 }
-window.addEventListener("hashchange", () => selectTab(location.hash.slice(1)));
+window.addEventListener("hashchange", () => {
+  const page = location.hash.slice(1);
+  if (admin && step >= 0) guide(-1);
+  selectTab(page);
+});
 for (const link of document.querySelectorAll('.status-row a[href^="#"]')) {
   link.onclick = event => {
     event.preventDefault();
@@ -67,6 +75,9 @@ for (const link of document.querySelectorAll('.status-row a[href^="#"]')) {
 
 function endSession() {
   expired = true;
+  if (admin) stopListening();
+  el("setup").hidden = true;
+  for (const input of document.querySelectorAll('input[type="password"]')) input.value = "";
   clearTimeout(staleTimer);
   if (review.open) review.close();
   el("snapshot").hidden = el("refresh").hidden = el("logout").hidden = true;
@@ -77,7 +88,7 @@ function endSession() {
 }
 
 async function request(endpoint, changes) {
-  const options = {cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12000)};
+  const options = {cache: "no-store", redirect: "error", signal: AbortSignal.timeout(25000)};
   if (changes) {
     options.method = "PATCH";
     options.headers = {"Content-Type": "application/json", "X-CSRF-Token": el("logout").elements.csrf.value};
@@ -198,13 +209,12 @@ async function refresh() {
     showData(data);
     const first = !snapshot;
     snapshot = data;
-    el("snapshot").hidden = false;
+
     text("freshness", "Updated " + clock.format(data.observed_at * 1000));
     staleTimer = setTimeout(() => text("freshness", "Out of date"), 60000);
-    const setup = first && admin && !location.hash && data.scim_enabled && !data.apple_grant_stored;
-    if (setup && el("tab-overview").getAttribute("aria-selected") === "true") {
-      selectTab("directory");
-    } else if (admin && !el("directory").hidden && !dirty() && !saving && !review.open) {
+    if (admin && !operating && !review.open) await loadConnections(first);
+    el("snapshot").hidden = false;
+    if (admin && !el("directory").hidden && !dirty() && !saving && !review.open) {
       loadSettings();
     }
   } catch {
@@ -262,6 +272,7 @@ function updateForm() {
     el("authorize").disabled = edited || saving || loadingSettings || !settings || needsReload;
     el("authorize").title = edited ? "Save or discard changes before authorizing" : "";
   }
+  if (admin) guideControls();
   text("save-status", edited ? "Unsaved changes" : "");
 }
 
@@ -391,6 +402,7 @@ if (el("apple")) {
   el("apple").onsubmit = event => {
     event.preventDefault();
     if (!settings || dirty() || saving || loadingSettings || expired || needsReload) return;
+    if (unsaved.size) return settingsError("Save or discard edits on other tabs before continuing to Apple.");
     confirmAction("Continue to Apple?", [
       "Users to sync · " + describe("group_id", settings.values.group_id),
       "Account updates · " + describe("update_mode", settings.values.update_mode)
@@ -401,11 +413,12 @@ if (el("apple")) {
 el("settings-panel").hidden = !admin;
 document.querySelector(".columns").classList.toggle("viewer", !admin);
 window.addEventListener("beforeunload", event => {
-  if (dirty() && !expired) {
+  if (!expired && (dirty() || (admin && unsaved.size))) {
     event.preventDefault();
     event.returnValue = true;
   }
 });
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+/* integrations */
 selectTab(location.hash.slice(1));
 refresh();

@@ -1,0 +1,92 @@
+<nav id="guide" hidden aria-label="Setup guide">
+  <ol class="steps steps-counter">
+    <li class="step-item">Receiver</li><li class="step-item">Webhook</li>
+    <li class="step-item">Directory</li><li class="step-item">OIDC</li><li class="step-item">Review</li>
+  </ol>
+</nav>
+<section role="tabpanel" id="stream" aria-labelledby="tab-stream" tabindex="0" hidden>
+  <div class="split">
+    <form class="card" id="receiver-form" autocomplete="off">
+      <div class="card-header"><svg aria-hidden="true"><use href="#i-route"/></svg><h2>SSF receiver</h2><span id="receiver-state"></span></div>
+      <fieldset class="card-body">
+        <div class="field"><label for="audience">Audience</label><div><input id="audience" required spellcheck="false" placeholder="https://receiver.example.org">
+          <p>Use the exact audience supplied by the receiver.</p></div></div>
+        <div class="field"><label for="endpoint">Push endpoint</label><div><input id="endpoint" type="url" pattern="https://.+" spellcheck="false" placeholder="https://receiver.example.org/events">
+          <p id="endpoint-hint"></p></div></div>
+        <div class="field"><label for="token">Bearer token</label><div><input id="token" type="password" autocomplete="new-password">
+          <p id="token-hint"></p></div></div>
+        <div class="field"><h3 id="events-label">Events</h3><div id="events" role="group" aria-labelledby="events-label"></div></div>
+      </fieldset>
+      <div class="card-footer actions"><button data-discard type="button" class="quiet">Discard</button>
+        <button id="save-receiver" class="primary">Verify and register</button></div>
+    </form>
+    <div class="rail">
+      <div class="card"><div class="card-header"><svg aria-hidden="true"><use href="#i-plug"/></svg><h2>Connection</h2></div>
+        <div class="card-body stack">
+          <p id="receiver-info"></p>
+          <div class="tools" id="stream-tools">
+            <button id="verify">Send test SET</button><button id="toggle-stream">Pause</button>
+          </div>
+          <p role="status" id="receiver-result"></p>
+          <div class="datum"><h3>Transmitter issuer</h3><code id="transmitter"></code></div>
+          <a id="open-discovery" target="_blank" rel="noopener">Open discovery document ↗</a>
+        </div>
+      </div>
+      <button class="quiet error" id="remove-stream">Delete stream</button>
+    </div>
+  </div>
+</section>
+<section role="tabpanel" id="hook" aria-labelledby="tab-hook" tabindex="0" hidden>
+  <div class="split">
+    <form class="card" id="webhook-form" autocomplete="off">
+      <div class="card-header"><svg aria-hidden="true"><use href="#i-webhook"/></svg><h2>Authentik webhook</h2><span id="intake-state"></span></div>
+      <fieldset class="card-body">
+        <div class="field"><label for="intake">Receive events</label><div><label class="check"><input id="intake" type="checkbox" role="switch">Accept requests</label>
+          <p>When paused, requests return HTTP 503.</p></div></div>
+        <div class="field"><label for="auth-mode">Authentication</label><div>
+          <select id="auth-mode"><option value="bearer">Bearer token</option><option value="hmac">HMAC-SHA256</option></select>
+          <p id="auth-hint"></p></div></div>
+        <div class="field"><label id="credential-name" for="credential">Token</label><div><input id="credential" type="password" minlength="32" autocomplete="new-password">
+          <p id="credential-hint"></p></div></div>
+      </fieldset>
+      <div class="card-footer actions"><button data-discard type="button" class="quiet">Discard</button><button class="primary">Save webhook</button></div>
+    </form>
+    <div class="card"><div class="card-header"><svg aria-hidden="true"><use href="#i-plug"/></svg><h2>Test webhook</h2></div>
+      <div class="card-body stack">
+        <div class="datum"><h3>POST URL</h3><code id="hook-url"></code><button id="copy-hook"><svg aria-hidden="true"><use href="#i-copy"/></svg>Copy URL</button></div>
+        <p>Start listening, then send a test notification from Authentik. Any new authenticated request will count.</p>
+        <div class="datum"><h3>Last request since start or edit</h3><p id="last-inbound"></p></div>
+        <button id="listen">Listen for 60 seconds</button>
+        <p id="arrival" role="status"></p>
+        <p>The local check tests authentication and event mapping without sending a SET.</p>
+        <button id="test-hook">Run local check</button><p id="webhook-result" role="status"></p>
+      </div>
+    </div>
+  </div>
+</section>
+<section role="tabpanel" id="access" aria-labelledby="tab-access" tabindex="0" hidden>
+  <div class="split">
+    <form class="card" id="oidc-form" autocomplete="off">
+      <div class="card-header"><svg aria-hidden="true"><use href="#i-shield-lock"/></svg><h2>OpenID Connect</h2></div>
+      <fieldset class="card-body">
+        <div class="field"><label for="provider">Issuer URL</label><div><input id="provider" type="url" pattern="https://.+" spellcheck="false" required>
+          <p>Use an Authentik application on the trusted host. Change hosts in the deployment.</p></div></div>
+        <div class="field"><label for="client-id">Client ID</label><input id="client-id" required spellcheck="false"></div>
+        <div class="field"><label for="client-secret">Client secret</label><div><input id="client-secret" type="password" autocomplete="new-password">
+          <p>Required when changing the issuer or client ID.</p></div></div>
+        <div class="field"><label for="admins">Admin group</label><input id="admins" required spellcheck="false"></div>
+        <div class="field"><label for="viewers">Viewer group</label><input id="viewers" placeholder="Optional" spellcheck="false"></div>
+      </fieldset>
+      <div class="card-footer actions"><button data-discard type="button" class="quiet">Discard</button>
+        <button id="test-login" class="primary">Test login and apply</button></div>
+    </form>
+    <div class="card"><div class="card-header"><svg aria-hidden="true"><use href="#i-key"/></svg><h2>Sign-in test</h2></div>
+      <div class="card-body stack">
+        <div class="datum"><h3>Redirect URI</h3><code id="callback"></code><button id="copy-callback"><svg aria-hidden="true"><use href="#i-copy"/></svg>Copy URI</button></div>
+        <p>Register this exact URI and include the groups claim in the ID token.</p>
+        <p>Sign in as an administrator to apply changes. If the test fails, current settings stay active.</p>
+        <p role="status" id="oidc-result"></p>
+      </div>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,106 @@
+/* Adapted Tabler steps and cards
+The MIT License (MIT)
+
+Copyright (c) 2018-2026 The Tabler Authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+Tabler Icons
+MIT License
+
+Copyright (c) 2020-2026 Paweł Kuna
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+.sprite { position:absolute; width:0; height:0; overflow:hidden }
+.tabs { gap:clamp(16px, 3vw, 36px) }
+.tabs button[aria-selected=true] { color:var(--accent) }
+#setup { margin-right:12px }
+#guide { margin: 0 auto 26px; max-width:860px }
+.steps { display:flex; list-style:none; padding:0; margin:0; counter-reset:step }
+.step-item { flex:1 1 0; position:relative; font-size:.8125rem; text-align:center; font-weight:550; color:var(--muted) }
+.step-item::before { display:grid; place-items:center; content:counter(step); counter-increment:step; margin:0 auto 8px; width:28px; height:28px; border-radius:50%; color:var(--ink); background:var(--panel); border:1px solid var(--edge) }
+.step-item:not(:last-child)::after { content:""; position:absolute; top:15px; left:calc(50% + 21px); width:calc(100% - 42px); height:1px; background:var(--edge) }
+.step-item.active { color:var(--accent) }
+.step-item.active::before { color:white; background:var(--button); border-color:var(--button) }
+.step-item:has(~ .active)::after { background:var(--accent) }
+#guide-nav { display:flex; align-items:center; gap:16px; margin-top:22px; justify-content:space-between }
+#guide-nav p { margin-left:auto }
+.split { display:grid; grid-template-columns:minmax(0,1.8fr) minmax(310px,1fr); gap:20px; align-items:start }
+.card { display:flex; flex-direction:column; min-width:0; background:var(--panel); border:1px solid var(--line); border-radius:10px }
+.card-header, .card-footer { display:flex; align-items:center; padding:16px var(--gutter); gap:10px }
+.card-header { border-bottom:1px solid var(--line); min-height:62px }
+.card-header svg { width:21px; height:21px; color:var(--muted) }
+.card-header .badge { margin-left:auto }
+.card-body { padding:0 var(--gutter) }
+.card-body .field:first-child { border-top:0 }
+.card-footer { border-top:1px solid var(--line); background:color-mix(in srgb,var(--page) 45%,transparent); border-radius:0 0 10px 10px }
+.stack, .datum { display:flex; flex-direction:column; align-items:flex-start; gap:14px; min-width:0 }
+.stack { padding-block:20px }
+.stack p:empty { display:none }
+.datum { gap:6px; width:100% }
+.datum code { line-height:1.55; user-select:all; max-width:100% }
+.datum button { margin-top:6px }
+.datum:not(:first-child) { border-top:1px solid var(--line); padding-top:16px }
+.tools { display:flex; flex-wrap:wrap; gap:8px }
+#events input { width:16px; height:16px; min-height:0; margin:0; accent-color:var(--button) }
+#events label { cursor:pointer }
+#remove-stream { margin-top:10px }
+#stream-tools button, .stack button { min-height:36px }
+#stream .rail { min-width:0 }
+#snapshot [role=status]:not(:empty) { font-weight:550 }
+@media (max-width:850px) {
+  .split { grid-template-columns:minmax(0,1fr); gap:14px }
+  .tabs { gap:0; justify-content:space-between }
+  .tabs svg { display:none }
+  .tabs button { font-size:.8125rem }
+}
+@media (max-width:620px) {
+  .tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px; padding-block:6px }
+  .tabs button { min-height:40px; border-radius:5px }
+  .tabs [aria-selected=true] { background:color-mix(in srgb,var(--accent) 12%,transparent) }
+  .tabs [aria-selected=true]::after { display:none }
+  #setup { margin-right:0; padding:5px 8px }
+  #setup svg, #workspace:has(#setup:not([hidden])) #freshness { display:none }
+  #guide { margin-bottom:16px }
+  .step-item { font-size:.71875rem }
+  .card-header { min-height:52px; padding-block:12px }
+  .card-footer { padding-block:12px }
+  #guide-nav { display:grid; grid-template-columns:auto auto; gap:10px }
+  #guide-nav p { margin:0; grid-row:1; grid-column:1/-1 }
+  #continue { justify-self:end; grid-column:2 }
+  #previous { justify-self:start }
+  #stream-tools button, .stack button { min-height:42px }
+}

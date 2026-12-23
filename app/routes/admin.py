@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import aiosqlite
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -18,6 +19,7 @@ from app.config import Settings
 from app.models import ConsoleSettingsPatch
 from app.rate_limit import limiter
 from app.routes.apple_scim import apple_authorization_url
+from app.routes.console import connections_router
 from app.routes.root import wants_html
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,11 @@ async def _finish_login(request: Request, provider: Provider, sessions: Sessions
     code = _one(request, "code")
     if pending is None or not code or "error" in request.query_params:
         raise HTTPException(400, "Invalid or expired sign-in")
+    trial = pending.trial
+    if trial:
+        if require_session(request) is not trial.operator:
+            raise HTTPException(403, "Start again in the original browser")
+        provider = trial.provider
     if "iss" in request.query_params and _one(request, "iss") != provider.issuer:
         raise HTTPException(400, "Unexpected provider")
     try:
@@ -45,6 +52,18 @@ async def _finish_login(request: Request, provider: Provider, sessions: Sessions
         logger.warning("Console identity validation failed")
         raise HTTPException(401, "Sign-in failed") from None
     response = RedirectResponse(landing, status_code=303)
+    if trial:
+        if (
+            require_session(request) is not trial.operator
+            or pending.expires <= time.monotonic()
+            or provider.grants.role(groups) is not Role.ADMIN
+            or not subject.strip()
+        ):
+            raise HTTPException(403, "The proposed settings did not grant administrator access")
+        await request.app.state.integrations.save("oidc", provider, trial.revision, trial.operator.subject)
+        sessions.reset_grants(provider.grants)
+        sessions.logout(response, request.cookies[SESSION_COOKIE], "")
+        return response
     try:
         session = sessions.establish(response, subject=subject, groups=groups, issued_at=issued_at, login=pending)
     except OverflowError:
@@ -54,9 +73,11 @@ async def _finish_login(request: Request, provider: Provider, sessions: Sessions
     return response
 
 
-def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> APIRouter:
+def console_router(sessions: Sessions, cfg: Settings) -> APIRouter:
     landing = cfg.public_url("/admin")
     router = APIRouter(prefix="/admin", include_in_schema=False)
+
+    router.include_router(connections_router)
 
     @router.get("")
     @limiter.limit("60/minute")
@@ -75,7 +96,7 @@ def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> API
         pending = sessions.begin(response, request.cookies.get(LOGIN_COOKIE, ""))
         try:
             async with asyncio.timeout(12):
-                client = await Client.discover(provider)
+                client = await Client.discover(request.app.state.integrations.provider)
                 response.headers["Location"] = await client.authorize(pending)
         except Exception:
             sessions.abandon(pending)
@@ -89,7 +110,7 @@ def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> API
     @limiter.limit("20/minute")
     async def callback(request: Request) -> Response:
         try:
-            return await _finish_login(request, provider, sessions, landing)
+            return await _finish_login(request, request.app.state.integrations.provider, sessions, landing)
         except HTTPException as exc:
             if wants_html(request):
                 return sign_in(cfg, exc.status_code)
