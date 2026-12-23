@@ -22,6 +22,7 @@ def _stub_startup(monkeypatch):
         return None
 
     monkeypatch.setattr(main, "init_db", _noop_init_db)
+    monkeypatch.setattr(main, "delivery_loop", lambda stop: stop.wait())
 
 
 @pytest.fixture
@@ -96,18 +97,35 @@ async def test_lifespan_reports_delivery_worker_exit(monkeypatch, caplog, failur
 
 
 @pytest.mark.anyio
-async def test_scheduled_sync_loop_runs_after_interval(monkeypatch):
+async def test_scheduled_sync_loop_runs_after_interval(monkeypatch, scim_settings_db):
     """The periodic loop invokes the scheduled sync and remains cancellable."""
     ran = asyncio.Event()
 
     async def sync_once():
         ran.set()
 
-    monkeypatch.setattr(main, "settings", replace(main.settings, apple_scim_sync_interval=0))
+    from app.runtime_settings import save_settings
+    from app.scim.coordination import sync_schedule
+
+    schedule = sync_schedule()
+    armed = asyncio.Event()
+    wait = schedule.wait_for_change
+    delays = []
+
+    async def record_wait(seconds):
+        delays.append(seconds)
+        armed.set()
+        return await wait(seconds)
+
+    monkeypatch.setattr(schedule, "wait_for_change", record_wait)
     monkeypatch.setattr(main, "_run_scheduled_apple_scim_sync", sync_once)
     task = asyncio.create_task(main._apple_scim_sync_loop())
     try:
-        await asyncio.wait_for(ran.wait(), timeout=1)
+        await asyncio.wait_for(armed.wait(), timeout=2)
+        assert schedule.next_sync_at is not None
+        await save_settings({"sync_interval": 1}, expected_revision=0, actor="scheduler-test")
+        await asyncio.wait_for(ran.wait(), timeout=3)
+        assert delays[:2] == [3600, 1]
     finally:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -158,7 +176,7 @@ async def test_lifespan_accepts_finished_scim_task(_apple_scim_enabled, monkeypa
 
 
 @pytest.mark.anyio
-async def test_scheduled_sync_skips_apple_after_incomplete_directory(monkeypatch):
+async def test_scheduled_sync_skips_apple_after_incomplete_directory(monkeypatch, scim_settings_db):
     from unittest.mock import AsyncMock
 
     from app.scim import apple, authentik, token

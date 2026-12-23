@@ -371,7 +371,7 @@ def _warn_if_apple_scim_url_uses_appleaccount(url_name: str, url_val: str) -> No
 
 def _check_apple_scim_enabled() -> None:
     """Log Apple SCIM configuration details when the feature is enabled."""
-    logger.info("%s Apple SCIM             enabled (sync every %ds)", _OK, settings.apple_scim_sync_interval)
+    logger.info("%s Apple SCIM             enabled (deployment interval %ds)", _OK, settings.apple_scim_sync_interval)
     if settings.apple_scim_group_id:
         logger.info(
             "%s Apple SCIM group filter enabled (APPLE_SCIM_GROUP_ID=%s)",
@@ -380,7 +380,7 @@ def _check_apple_scim_enabled() -> None:
         )
     else:
         logger.warning(
-            "%s Apple SCIM group filter disabled — all active Authentik users will be considered",
+            "%s Apple SCIM group filter disabled in ENV. Check the stored scope before syncing all internal users",
             _WARN,
         )
     if settings.apple_scim_alert_webhook_url:

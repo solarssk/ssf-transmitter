@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import os
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
@@ -15,6 +19,7 @@ import aiosqlite
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.config import _parse_apple_scim_update_mode, settings
+from app.scim.coordination import scim_operation, sync_schedule
 
 _HISTORY_LIMIT = 500
 
@@ -110,10 +115,40 @@ async def _read(db: aiosqlite.Connection) -> Snapshot:
 
 
 async def read_settings() -> Snapshot:
+    """Drain the short read on cancellation, including an in-flight SQLite open."""
+    task = asyncio.create_task(_load_settings())
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
+async def _load_settings() -> Snapshot:
     """Read the revision and values in the same SQLite snapshot."""
-    async with aiosqlite.connect(settings.database_path) as db:
-        await db.execute("BEGIN")
-        return await _read(db)
+    try:
+        async with aiosqlite.connect(settings.database_path) as db:
+            await db.execute("BEGIN")
+            return await _read(db)
+    except aiosqlite.Error, OSError:
+        raise InvalidStoredSettings("SCIM settings unavailable") from None
+
+
+_active_options: ContextVar[ScimOptions | None] = ContextVar("scim_options", default=None)
+
+
+def active_options() -> ScimOptions | None:
+    """Only the current directory run and its child tasks see its settings."""
+    return _active_options.get()
+
+
+@asynccontextmanager
+async def directory_sync(*, wait: bool = False) -> AsyncIterator[ScimOptions]:
+    """Take a fresh snapshot after acquiring the gate, including for queued runs."""
+    async with scim_operation(wait=wait):
+        options = (await read_settings()).values
+        with _active_options.set(options):
+            yield options
 
 
 def preview(current: Snapshot, changes: dict[str, object]) -> Snapshot:
@@ -181,6 +216,8 @@ async def save_settings(
                 )
         revision = await _audit(db, actor, fields, now)
         await db.commit()
+        if current.values.sync_interval != proposed.values.sync_interval:
+            sync_schedule().changed.set()
         return Snapshot(revision, proposed.values, proposed.sources)
 
 

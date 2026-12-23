@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import httpx
 
 from app.config import settings
+from app.runtime_settings import active_options
 from app.security.http_logging import response_metadata
 
 logger = logging.getLogger(__name__)
@@ -223,7 +224,9 @@ async def get_users() -> SourceDirectory | None:
 
     headers = {"Authorization": f"Bearer {settings.authentik_token}"}
     base = settings.authentik_url.rstrip("/")
-    group_id = (settings.apple_scim_group_id or "").strip()
+    options = active_options()
+    group_id = (options.group_id if options is not None else settings.apple_scim_group_id) or ""
+    group_id = group_id.strip()
     url = _build_initial_users_url(base, group_id)
 
     all_users = await _fetch_all_users(url, headers, group_id)

@@ -13,6 +13,29 @@ class AppleScimBusy(RuntimeError):
     """Another sync or authorization is already using the Apple connection."""
 
 
+class SyncSchedule:
+    """Wake the single scheduler when a committed interval replaces its timer."""
+
+    def __init__(self) -> None:
+        self.changed = asyncio.Event()
+        self.next_sync_at: int | None = None
+
+    async def wait_for_change(self, seconds: int) -> bool:
+        try:
+            async with asyncio.timeout(seconds):
+                await self.changed.wait()
+        except TimeoutError:
+            return self.changed.is_set()
+        return True
+
+    async def due(self, seconds: int) -> bool:
+        self.next_sync_at = int(time.time()) + seconds
+        try:
+            return not await self.wait_for_change(seconds)
+        finally:
+            self.next_sync_at = None
+
+
 class _Coordinator:
     def __init__(self) -> None:
         self._busy = False
@@ -20,6 +43,7 @@ class _Coordinator:
         self._idle.set()
         self.token_lock = asyncio.Lock()
         self.retry_not_before = 0.0
+        self.schedule = SyncSchedule()
 
     @asynccontextmanager
     async def operation(self, *, wait: bool = False) -> AsyncIterator[None]:
@@ -70,3 +94,8 @@ def defer_sync(seconds: int) -> None:
 def sync_retry_after() -> int:
     """Return the seconds left before another Apple directory request is allowed."""
     return max(0, math.ceil(_get_coordinator().retry_not_before - time.monotonic()))
+
+
+def sync_schedule() -> SyncSchedule:
+    """Return the scheduler belonging to the current worker event loop."""
+    return _get_coordinator().schedule

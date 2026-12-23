@@ -24,6 +24,8 @@ from app.database import init_db
 from app.events.outbox import delivery_loop
 from app.rate_limit import limiter
 from app.routes import apple_scim, jwks, root, streams, verification, webhook, wellknown
+from app.runtime_settings import InvalidStoredSettings, directory_sync, read_settings
+from app.scim.coordination import sync_schedule
 from app.startup import quarantine_undecryptable_receiver_tokens, run_preflight_checks
 
 configure_logging()
@@ -69,12 +71,11 @@ async def _run_scheduled_apple_scim_sync() -> None:
     from app.alerts import send_alert
     from app.scim.apple import AppleUserListError, sync_users
     from app.scim.authentik import get_users
-    from app.scim.coordination import scim_operation
     from app.scim.token import get_valid_access_token
 
     logger.info("Apple SCIM: starting scheduled sync")
     try:
-        async with scim_operation(wait=True):
+        async with directory_sync(wait=True):
             token = await get_valid_access_token()
             if not token:
                 logger.warning("Apple SCIM: skipping sync — no valid token; visit /apple-scim/authorize")
@@ -86,6 +87,8 @@ async def _run_scheduled_apple_scim_sync() -> None:
             users = await get_users()
             if users is not None:
                 await sync_users(token, users)
+    except InvalidStoredSettings:
+        logger.warning("Apple SCIM: scheduled sync skipped due to invalid or unavailable settings")
     except AppleUserListError:
         logger.exception(
             "Apple SCIM: scheduled sync aborted — invalid source identities or incomplete Apple user listing"
@@ -95,11 +98,18 @@ async def _run_scheduled_apple_scim_sync() -> None:
 
 
 async def _apple_scim_sync_loop() -> None:
-    """Background task: sync users from Authentik to Apple every APPLE_SCIM_SYNC_INTERVAL seconds."""
-    logger.info("Apple SCIM: sync loop started interval=%ds", settings.apple_scim_sync_interval)
+    """Recalculate the next run after completion or a committed interval change."""
+    schedule = sync_schedule()
     while True:
-        await asyncio.sleep(settings.apple_scim_sync_interval)
-        await _run_scheduled_apple_scim_sync()
+        schedule.changed.clear()
+        try:
+            options = (await read_settings()).values
+        except InvalidStoredSettings:
+            logger.warning("Apple SCIM: settings unavailable or invalid, retrying in 60 seconds")
+            await schedule.wait_for_change(60)
+            continue
+        if await schedule.due(options.sync_interval):
+            await _run_scheduled_apple_scim_sync()
 
 
 @asynccontextmanager
@@ -115,7 +125,7 @@ async def lifespan(app: FastAPI):
     apple_scim_task: asyncio.Task | None = None
     try:
         if settings.apple_scim_enabled:
-            logger.info("Apple SCIM sync enabled — background sync every %ds", settings.apple_scim_sync_interval)
+            logger.info("Apple SCIM: starting scheduler")
             apple_scim_task = asyncio.create_task(_apple_scim_sync_loop())
         yield
     finally:

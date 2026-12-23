@@ -319,6 +319,13 @@ wrong key blocks affected deliveries rather than sending unreadable data.
 
 ## Apple SCIM
 
+### `GET /apple-scim/status`
+
+Requires management authentication. For an authorized connection, `next_sync_at`
+is the next scheduled attempt in Unix seconds, or `null` while the scheduler has
+no active timer. A scheduled attempt can still wait for another operation or
+encounter an Apple cooldown. The response never includes credentials.
+
 ### `POST /apple-scim/sync`
 
 Requires management authentication and runs a full sync. A successful
@@ -338,7 +345,7 @@ failures. Other incomplete directory reads still return `502`.
 **Response** `401 Unauthorized` — management authentication failed or no valid Apple token is available.
 **Response** `409 Conflict` — another Apple sync or authorization is running; no new sync was started.
 **Response** `502 Bad Gateway` — source identities are invalid or duplicated, or Authentik or the complete Apple user listing could not be fetched.
-**Response** `503 Service Unavailable` — Apple SCIM is not configured.
+**Response** `503 Service Unavailable` — Apple SCIM is not configured or the effective settings cannot be loaded safely.
 
 ### `GET /apple-scim/callback`
 

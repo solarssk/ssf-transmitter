@@ -82,6 +82,7 @@ def _stub_sync(monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("scim_settings_db")
 async def test_manual_and_scheduled_sync_do_not_overlap(monkeypatch):
     """A scheduled sync waits for the manual sync and reloads the token."""
     started, release, calls, current_token = _stub_sync(monkeypatch)
@@ -116,6 +117,7 @@ async def test_manual_and_scheduled_sync_do_not_overlap(monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("scim_settings_db")
 async def test_manual_sync_is_rejected_while_scheduled_sync_is_running(monkeypatch):
     """Manual sync reports a conflict while a scheduled sync owns the connection."""
     started, release, calls, _ = _stub_sync(monkeypatch)
@@ -135,6 +137,7 @@ async def test_manual_sync_is_rejected_while_scheduled_sync_is_running(monkeypat
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("scim_settings_db")
 async def test_scheduled_sync_without_token_sends_alert_and_releases_gate(monkeypatch):
     calls = []
 
@@ -160,6 +163,7 @@ async def test_scheduled_sync_without_token_sends_alert_and_releases_gate(monkey
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("scim_settings_db")
 async def test_scheduled_sync_logs_incomplete_apple_listing_and_releases_gate(monkeypatch, caplog):
     async def token():
         return "valid-token"
@@ -183,6 +187,7 @@ async def test_scheduled_sync_logs_incomplete_apple_listing_and_releases_gate(mo
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("scim_settings_db")
 async def test_scheduled_sync_logs_unexpected_error_and_releases_gate(monkeypatch, caplog):
     """An unexpected token error is logged and cannot leave the sync gate locked."""
     monkeypatch.setattr("app.scim.token.get_valid_access_token", AsyncMock(side_effect=RuntimeError("token failure")))
@@ -195,6 +200,7 @@ async def test_scheduled_sync_logs_unexpected_error_and_releases_gate(monkeypatc
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("scim_settings_db")
 async def test_post_authorization_sync_skips_when_token_is_unavailable(monkeypatch, caplog):
     """Initial sync does not fetch users when no valid access token exists."""
     get_users = AsyncMock()
@@ -224,6 +230,7 @@ async def test_callback_rejects_state_consumed_before_operation_starts(monkeypat
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("scim_settings_db")
 async def test_manual_sync_returns_http_409_when_another_sync_is_running(monkeypatch):
     started, release, calls, _ = _stub_sync(monkeypatch)
     headers = {"Authorization": f"Bearer {real_settings.ssf_management_token}"}
@@ -244,6 +251,7 @@ async def test_manual_sync_returns_http_409_when_another_sync_is_running(monkeyp
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("scim_settings_db")
 async def test_post_authorization_sync_waits_and_uses_latest_token(monkeypatch):
     """Post-authorization sync waits for ongoing work and uses the latest token."""
     started, release, calls, current_token = _stub_sync(monkeypatch)
@@ -273,6 +281,7 @@ async def test_post_authorization_sync_waits_and_uses_latest_token(monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.usefixtures("scim_settings_db")
 async def test_busy_callback_keeps_state_for_retry_and_does_not_exchange_code(monkeypatch):
     calls = []
 
@@ -327,6 +336,7 @@ async def test_busy_callback_keeps_state_for_retry_and_does_not_exchange_code(mo
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("first_grant", ["authorization_code", "refresh_token"])
+@pytest.mark.usefixtures("scim_settings_db")
 async def test_callback_and_refresh_exchange_tokens_serially(monkeypatch, first_grant):
     """The second operation waits and uses the token saved by the first."""
     exchange_started = asyncio.Event()
