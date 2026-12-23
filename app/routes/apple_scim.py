@@ -32,9 +32,10 @@ from fastapi.responses import RedirectResponse
 
 from app.auth import require_management_auth
 from app.config import settings
+from app.runtime_settings import InvalidStoredSettings, directory_sync
 from app.scim.apple import AppleUserListError, sync_users
 from app.scim.authentik import get_users
-from app.scim.coordination import AppleScimBusy, scim_operation, token_lock
+from app.scim.coordination import AppleScimBusy, scim_operation, sync_schedule, token_lock
 from app.scim.token import APPLE_TOKEN_URL, get_valid_access_token, load_tokens, save_tokens, valid_grant
 from app.security.http_logging import json_key_summary, response_metadata
 from app.security.log_sanitize import sanitize_for_log
@@ -255,7 +256,7 @@ async def _exchange_authorization_code_locked(code: str) -> tuple[int, bool]:
 async def _background_sync() -> None:
     """Run the post-authorization sync using the latest stored token."""
     try:
-        async with scim_operation(wait=True):
+        async with directory_sync(wait=True):
             access_token = await get_valid_access_token()
             if not access_token:
                 logger.warning("Apple SCIM: initial sync skipped — no valid token")
@@ -263,6 +264,8 @@ async def _background_sync() -> None:
             users = await get_users()
             if users is not None:
                 await sync_users(access_token, users)
+    except InvalidStoredSettings:
+        logger.warning("Apple SCIM: initial sync skipped due to invalid or unavailable settings")
     except AppleUserListError:
         logger.exception("Apple SCIM: initial sync aborted — incomplete Apple user listing")
     except Exception:
@@ -297,6 +300,7 @@ async def status() -> dict:
         "token_expires_in_seconds": max(0, tokens["expires_at"] - now),
         "has_refresh_token": bool(tokens.get("refresh_token")),
         "last_updated": tokens["updated_at"],
+        "next_sync_at": sync_schedule().next_sync_at,
         "alert_webhook_configured": bool(settings.apple_scim_alert_webhook_url),
     }
 
@@ -309,19 +313,19 @@ async def status() -> dict:
         401: {"description": "No valid Apple access token — visit /apple-scim/authorize"},
         409: {"description": "Another Apple SCIM sync or authorization is in progress"},
         502: {"description": "Could not read or validate Authentik identities or a complete Apple users list"},
-        503: {"description": "Apple SCIM sync is not configured"},
+        503: {"description": "Apple SCIM is not configured or settings are invalid or unavailable"},
     },
 )
 async def sync() -> dict:
     """Fetch users from Authentik and push them to Apple Business Manager via SCIM.
 
-    This runs automatically every APPLE_SCIM_SYNC_INTERVAL seconds (default 1h).
+    The automatic schedule uses the effective interval (default 1h).
     Call this endpoint to trigger an immediate sync without waiting for the timer.
     """
     _require_scim_configured()
 
     try:
-        async with scim_operation():
+        async with directory_sync() as options:
             access_token = await get_valid_access_token()
             if not access_token:
                 raise HTTPException(
@@ -334,6 +338,8 @@ async def sync() -> dict:
                 raise HTTPException(status_code=502, detail="Could not fetch users from Authentik")
 
             result = await sync_users(access_token, users)
+    except InvalidStoredSettings:
+        raise HTTPException(status_code=503, detail="Invalid or unavailable SCIM settings") from None
     except AppleScimBusy as exc:
         logger.info("Apple SCIM: manual sync rejected — another sync or authorization is in progress")
         raise HTTPException(status_code=409, detail="Another Apple SCIM operation is in progress") from exc
@@ -359,5 +365,5 @@ async def sync() -> dict:
         "skipped": result.skipped,
         "stopped_reason": result.stopped_reason,
         "retry_after_seconds": result.retry_after_seconds,
-        "update_mode": settings.apple_scim_update_mode,
+        "update_mode": options.update_mode,
     }

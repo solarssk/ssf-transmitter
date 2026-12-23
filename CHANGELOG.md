@@ -13,6 +13,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
 - Encrypt Apple SCIM grants in SQLite. Startup migrates existing credentials automatically. Back up the database and preserve the current key source. See [key management](docs/Key-Management.md#apple-scim-credentials) before rollback.
 
 ### Changed
+- Apply one settings revision per Apple SCIM run and reschedule on interval changes. Expose the next timer deadline in authenticated status. Stop sync when settings are invalid or unavailable.
 - Duplicate stream registration returns 409. Update existing streams with PATCH. Disabling a stream clears pending deliveries. Pause it to hold the queue.
 - Stop advertising unsupported subject operations and return 501 on the old routes. Ignore unsupported requested events when computing delivery.
 - Check SSF, signed SETs, delivery receipts and SCIM contracts in the CI test job.

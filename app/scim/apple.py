@@ -35,6 +35,7 @@ from urllib.parse import quote
 import httpx
 
 from app.config import settings
+from app.runtime_settings import active_options
 from app.scim.authentik import SourceDirectory
 from app.scim.coordination import defer_sync, sync_retry_after
 from app.security.http_logging import response_metadata, safe_response_body_text
@@ -452,6 +453,11 @@ def _log_user_ref(user: dict) -> str:
     return f"pk={user.get('externalId')} user={_scim_log_username(user.get('userName'))}"
 
 
+def _update_mode() -> str:
+    options = active_options()
+    return options.update_mode if options is not None else settings.apple_scim_update_mode
+
+
 def _can_recover_by_username(apple_user: dict, authentik_external_id: object) -> bool:
     """Return whether a userName match may be reconciled with this Authentik user.
 
@@ -464,7 +470,8 @@ def _can_recover_by_username(apple_user: dict, authentik_external_id: object) ->
         return False
     if found_ext:
         return found_ext == current_ext
-    return settings.apple_scim_allow_username_recovery
+    options = active_options()
+    return options.allow_username_recovery if options is not None else settings.apple_scim_allow_username_recovery
 
 
 def _record_username_conflict(result: SyncResult, user: dict, reason: str) -> None:
@@ -687,9 +694,7 @@ async def _patch_user(
 ) -> None:
     """PATCH a user update. Shared by normal update path and 409-recovery path."""
     apple_id = apple_user["id"]
-    method, update_body, changed_fields = _build_update_request(
-        new_user, settings.apple_scim_update_mode, apple_id, diffs=diffs
-    )
+    method, update_body, changed_fields = _build_update_request(new_user, _update_mode(), apple_id, diffs=diffs)
     if method == "PUT":
         resp = await client.put(_user_url(apple_id), json=update_body, headers=headers)
     else:
@@ -701,7 +706,7 @@ async def _patch_user(
             "Apple SCIM: updated %s%s mode=%s fields=%s",
             _log_user_ref(new_user),
             f" ({label})" if label else "",
-            settings.apple_scim_update_mode,
+            _update_mode(),
             changed_fields,
         )
     else:
@@ -879,7 +884,7 @@ async def _reconcile_diffs(
         if not await _patch_external_id(client, headers, apple_user, user, result):
             return
         diffs = _field_diffs(apple_user, user, include_external_id=False)
-    actionable = _actionable_diffs(diffs, settings.apple_scim_update_mode)
+    actionable = _actionable_diffs(diffs, _update_mode())
     # Computed independently of whether an actionable update
     # also happens below — a user can have BOTH (e.g. under
     # emails_only, an email diff gets patched while a name
@@ -892,7 +897,7 @@ async def _reconcile_diffs(
         logger.debug(
             "Apple SCIM: %s has a diff outside update_mode=%s scope — changed: %s",
             _log_user_ref(user),
-            settings.apple_scim_update_mode,
+            _update_mode(),
             _format_changed_fields(diffs),
         )
     if any(actionable.values()):
@@ -1083,7 +1088,7 @@ def _log_sync_start(scim_users: list[dict], by_ext_id: dict, by_username: dict, 
         len(by_ext_id),
         recovered,
         len(scim_users),
-        settings.apple_scim_update_mode,
+        _update_mode(),
     )
 
 
@@ -1114,7 +1119,7 @@ def _log_sync_summary(result: SyncResult) -> None:
             "Apple SCIM: ⚠️  %d user(s) have a field diff outside update_mode=%s scope and will stay "
             "stale — widen APPLE_SCIM_UPDATE_MODE or fix manually in Apple Business Manager",
             result.out_of_scope_diffs,
-            settings.apple_scim_update_mode,
+            _update_mode(),
         )
 
 

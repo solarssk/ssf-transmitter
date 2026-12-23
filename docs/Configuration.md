@@ -1,6 +1,6 @@
 # Configuration
 
-All settings are environment variables. Copy [`.env.example`](../.env.example) to `stack.env` and fill in values. Never commit secrets.
+Deployment settings come from environment variables. Four SCIM fields also support [stored overrides](#admin-settings-storage). Copy [`.env.example`](../.env.example) to `stack.env` and fill in values. Never commit secrets.
 
 ## Required
 
@@ -102,14 +102,23 @@ Mount both volumes persistently. See [Key Management](Key-Management.md).
 ## Admin settings storage
 
 Startup creates a `settings_audit` table alongside the existing `runtime_settings` table.
-This is preparation for the admin console. The running scheduler and sync workers still
-use deployment settings. No new endpoint, login method or environment variable is enabled.
+The scheduler, manual sync and post-authorization sync read the effective settings.
+There is no public settings write endpoint or browser login in this change.
 
 The internal store accepts only the SCIM interval, source group UUID, update mode
 and username recovery flag. A deployment variable locks its field even if the
 value matches the default. Reset removes the stored override. Changing or removing
 a group filter requires explicit confirmation. An unreadable stored filter stops
-the settings read.
+the settings read. An explicit empty `APPLE_SCIM_GROUP_ID` in the deployment
+means no filter and takes precedence over a saved group. Omit the variable to
+let the stored group take effect. Check the effective scope before a rollback,
+since versions that only read environment variables ignore the stored filter.
+
+Each run reads one configuration revision after it acquires the SCIM connection.
+A change during a run applies to the next run. Committing a new interval via the
+settings service replaces a sleeping timer. An invalid or unavailable settings
+store pauses scheduled sync and triggers a settings retry after 60 seconds.
+Manual sync returns HTTP 503 until the settings are readable again.
 
 The database keeps the latest 500 configuration changes, with a revision, time,
 pseudonymous operator ID and changed field names. It omits values and raw identities

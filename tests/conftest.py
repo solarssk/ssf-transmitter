@@ -76,3 +76,20 @@ def disable_rate_limits(request, monkeypatch):
     from app.rate_limit import limiter
 
     monkeypatch.setattr(limiter, "enabled", False)
+
+
+@pytest.fixture
+async def scim_settings_db(tmp_path, monkeypatch):
+    """Provide the settings schema to sync tests that run outside FastAPI lifespan."""
+    from dataclasses import replace
+
+    from app import database, runtime_settings
+
+    path = tmp_path / "scim-settings.db"
+    for field in runtime_settings.ScimOptions.model_fields:
+        monkeypatch.delenv(f"APPLE_SCIM_{field.upper()}", raising=False)
+    cfg = replace(runtime_settings.settings.from_env(), database_path=str(path))
+    monkeypatch.setattr(database, "settings", cfg)
+    monkeypatch.setattr(runtime_settings, "settings", cfg)
+    await database.init_db()
+    return path
