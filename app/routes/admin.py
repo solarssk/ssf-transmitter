@@ -23,6 +23,7 @@ from app.routes.console import connections_router
 from app.routes.root import wants_html
 
 logger = logging.getLogger(__name__)
+_ADMIN_PREFIX = "/admin"
 
 
 def _one(request: Request, name: str) -> str:
@@ -74,7 +75,7 @@ async def _finish_login(request: Request, provider: Provider, sessions: Sessions
 
 
 def _login_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> None:
-    landing = cfg.public_url("/admin")
+    landing = cfg.public_url(_ADMIN_PREFIX)
 
     @router.get("")
     @limiter.limit("60/minute")
@@ -222,7 +223,7 @@ def _settings_route(router: APIRouter) -> None:
 
 
 def _session_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> None:
-    landing = cfg.public_url("/admin")
+    landing = cfg.public_url(_ADMIN_PREFIX)
 
     @router.post(
         "/logout",
@@ -257,7 +258,7 @@ def _session_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> Non
 
 
 def console_router(sessions: Sessions, cfg: Settings) -> APIRouter:
-    router = APIRouter(prefix="/admin", include_in_schema=False)
+    router = APIRouter(prefix=_ADMIN_PREFIX, include_in_schema=False)
     router.include_router(connections_router)
     _login_routes(router, sessions, cfg)
     _read_routes(router, cfg)
