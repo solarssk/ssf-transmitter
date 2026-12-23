@@ -34,6 +34,7 @@ def _signed_headers(body: bytes) -> dict[str, str]:
 @pytest.fixture
 def client():
     with TestClient(app) as tc:
+        tc.delete("/ssf/streams", headers=MGMT_HEADERS)
         yield tc
 
 

@@ -42,8 +42,6 @@ Returns the SSF transmitter metadata document. Public — no authentication requ
     "urn:ietf:rfc:8935"
   ],
   "configuration_endpoint": "https://idp.example.com/shared-signals/ssf/streams",
-  "add_subject_endpoint": "https://idp.example.com/shared-signals/ssf/streams/subjects:add",
-  "remove_subject_endpoint": "https://idp.example.com/shared-signals/ssf/streams/subjects:remove",
   "status_endpoint": "https://idp.example.com/shared-signals/ssf/status",
   "verification_endpoint": "https://idp.example.com/shared-signals/ssf/verification",
   "authorization_schemes": [{"spec_urn": "urn:ietf:rfc:6750"}],
@@ -78,7 +76,7 @@ Returns the public JWKS used to verify RS256-signed SET JWTs. Public — no auth
 
 ## Stream Management
 
-SSF Transmitter supports **one active stream per container**. Registering a new stream replaces the existing stream. Multi-stream support is planned for v1.1.
+SSF Transmitter supports **one active stream per container**. A second registration returns HTTP 409 and preserves the existing stream and queue. Multi-stream support is planned for v1.1.
 
 All stream management endpoints require `Authorization: Bearer <SSF_MANAGEMENT_TOKEN>`.
 
@@ -91,10 +89,9 @@ Registers an SSF push stream. The receiver calls this to configure where SETs ar
 | Field | Required | Notes |
 |---|---|---|
 | `delivery.endpoint_url` | Yes | HTTPS URL where SETs will be pushed |
-| `delivery.endpoint_url_token` | Yes | Bearer token sent in `Authorization` header of each SET push |
+| `delivery.endpoint_url_token` | If required by receiver | Bearer token sent in `Authorization` header of each SET push |
 | `aud` | Yes | Audience claim in SET JWTs |
 | `events_requested` | No | List of event URIs the receiver wants. Empty means all supported events |
-| `stream_id` | No | Custom UUID; auto-generated if omitted |
 
 ```json
 {
@@ -111,6 +108,7 @@ Registers an SSF push stream. The receiver calls this to configure where SETs ar
 
 **Response** `201 Created`
 **Response** `400 Bad Request` — invalid `endpoint_url`, or the registration payload was otherwise rejected.
+**Response** `409 Conflict` — a stream already exists. Read the current configuration and PATCH it using its server-generated `stream_id`.
 **Response** `502 Bad Gateway` — the verification SET could not be delivered to `endpoint_url`; no new stream is created and any existing stream remains unchanged.
 ```json
 {
@@ -140,13 +138,13 @@ Registers an SSF push stream. The receiver calls this to configure where SETs ar
 
 > `endpoint_url_token` is never returned in any response.
 >
-> `events_delivered` reflects what the transmitter will actually push: the intersection of `events_requested` and `events_supported`. If `events_requested` is empty, all supported events are delivered.
+> `events_delivered` reflects what the transmitter will actually push: the intersection of `events_requested` and `events_supported`. An empty or omitted list selects all supported events for compatibility. Unknown URIs in a nonempty list select nothing, so a list containing only unknown URIs delivers no mapped events. Verification is independent of subscriptions.
 
 ---
 
 ### `GET /ssf/streams`
 
-Returns the current stream configuration.
+Use `GET /ssf/streams?stream_id=<id>` to read a specific stream. The legacy unqualified GET returns the current object or 404. Clients expecting a list should pass the ID explicitly. A stale ID on GET, PATCH, DELETE, status or verification returns 404. Conflicting selectors or repeated query IDs return 400 on stream configuration routes.
 
 **Response** `200 OK` — same shape as POST response.
 **Response** `404 Not Found` — no stream configured.
@@ -155,7 +153,7 @@ Returns the current stream configuration.
 
 ### `PATCH /ssf/streams`
 
-Updates the current stream. Accepts the same fields as POST; omitted fields retain their values.
+Include `stream_id` in the PATCH body to identify the stream. Omitted settings retain their values. The existing path-ID and unqualified single-stream forms remain available. Review pending deliveries before changing the configuration or disabling delivery.
 
 **Response** `200 OK` — updated stream.
 **Response** `400 Bad Request` — invalid `endpoint_url`, or the patch payload was otherwise rejected.
@@ -167,23 +165,18 @@ If the current stream is `paused` because its stored receiver token is undecrypt
 
 ### `DELETE /ssf/streams`
 
-Deletes the current stream. No body.
+Use `DELETE /ssf/streams?stream_id=<id>` to delete only that stream. The legacy unqualified DELETE removes the current stream and is idempotent. No body.
 
 **Response** `204 No Content`
 
 ---
 
-### `POST /ssf/streams/subjects:add`
+### Subject management
 
-Acknowledges subject registration. Returns `{"status": "ok"}` and logs the request.
-
-> Subject filtering is not implemented — all Authentik events are forwarded to the active stream regardless of registered subjects. Subject management is planned for a future release.
-
----
-
-### `POST /ssf/streams/subjects:remove`
-
-Acknowledges subject removal. Same behaviour as `subjects:add`.
+Subject filtering is unavailable. Discovery omits these optional endpoints.
+Authenticated requests to `POST /ssf/streams/subjects:add` and
+`POST /ssf/streams/subjects:remove` return 501. Restrict the source of
+webhook notifications to the intended accounts before enabling a stream.
 
 ---
 
@@ -229,8 +222,12 @@ tokens.
 `blocked` deliveries need operator attention. The queue blocks a SET when the
 receiver returns HTTP 400, even if the receiver sends no recognized RFC 8935
 error code. The warning log records any recognized code and the body hash.
-HTTP 429, 5xx, and network failures continue to retry. Pending deliveries pause while
-their stream is paused; replacing or deleting a stream, or changing its
+Only HTTP 202 with an empty body confirms receipt under [RFC 8935](https://www.rfc-editor.org/rfc/rfc8935#section-2.2).
+A 200 login page, nonempty 202 or 204 fails registration and leaves queued
+events pending for retry. Check the proxy and receiver if the queue grows.
+HTTP 429, 5xx and network failures continue to retry. Pausing holds existing
+pending deliveries. New webhooks are ignored while paused. Disabling or
+deleting the stream, or changing its
 audience, endpoint, token, or event filter, cancels deliveries for the old
 configuration. The queue is capped at 10,000 stored items; a full queue causes
 webhooks to return `503` without enqueueing the new event. The sender must

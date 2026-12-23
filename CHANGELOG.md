@@ -9,7 +9,13 @@ Versioning: [Semantic Versioning](https://semver.org/)
 
 ## [Unreleased]
 
+### Changed
+- Duplicate stream registration returns 409. Update existing streams with PATCH. Disabling a stream clears pending deliveries. Pause it to hold the queue.
+- Stop advertising unsupported subject operations and return 501 on the old routes. Ignore unsupported requested events when computing delivery.
+- Check SSF, signed SETs, delivery receipts and SCIM contracts in the CI test job.
+
 ### Fixed
+- Validate stream identifiers during writes and require an empty HTTP 202 receipt for verification and delivery.
 - Read all Authentik user pages before Apple SCIM writes. Abort incomplete reads and include accounts missing a primary key or email in the sync outcome.
 
 ---

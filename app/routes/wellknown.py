@@ -17,8 +17,6 @@ async def ssf_configuration() -> dict:
             "urn:ietf:rfc:8935",
         ],
         "configuration_endpoint": settings.public_url("/ssf/streams"),
-        "add_subject_endpoint": settings.public_url("/ssf/streams/subjects:add"),
-        "remove_subject_endpoint": settings.public_url("/ssf/streams/subjects:remove"),
         "status_endpoint": settings.public_url("/ssf/status"),
         "verification_endpoint": settings.public_url("/ssf/verification"),
         "authorization_schemes": [{"spec_urn": "urn:ietf:rfc:6750"}],

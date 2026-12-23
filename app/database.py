@@ -23,6 +23,7 @@ from app.crypto import (
     encrypt_sensitive_data,
     encrypt_token,
 )
+from app.models import SUPPORTED_EVENT_URIS
 from app.security.log_sanitize import sanitize_for_log
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,13 @@ class Stream:
     events_requested: list[str]
     status: str
     created_at: int
+
+    @property
+    def events_delivered(self) -> list[str]:
+        """An empty legacy filter selects all. Unknown-only requests select none."""
+        if not self.events_requested:
+            return sorted(SUPPORTED_EVENT_URIS)
+        return [uri for uri in self.events_requested if uri in SUPPORTED_EVENT_URIS]
 
 
 @dataclass(frozen=True)
@@ -267,10 +275,14 @@ def prepare_stream(payload: dict[str, Any]) -> Stream:
     )
 
 
-async def save_stream(stream: Stream) -> None:
+async def save_stream(stream: Stream, *, require_empty: bool = False) -> None:
     """Atomically replace the stored stream with an already prepared candidate."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
         await db.execute(_BEGIN_IMMEDIATE)
+        if require_empty:
+            current = await db.execute("SELECT 1 FROM streams LIMIT 1")
+            if await current.fetchone():
+                raise StreamChangedError("Stream already registered")
         await db.execute("DELETE FROM set_outbox WHERE status = 'pending'")
         await db.execute("DELETE FROM streams")
         await db.execute(
@@ -330,14 +342,14 @@ async def get_stream_by_id(stream_id: str) -> Stream | None:
     return _row_to_stream(row) if row else None
 
 
-async def update_stream(payload: dict[str, Any]) -> Stream | None:
+async def update_stream(payload: dict[str, Any], *, expected_id: str | None = None) -> Stream | None:
     """Update fields on the existing stream; returns None if no stream exists."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
         await db.execute(_BEGIN_IMMEDIATE)
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("SELECT * FROM streams ORDER BY created_at DESC LIMIT 1")
         row = await cursor.fetchone()
-        if row is None:
+        if row is None or (expected_id is not None and row["stream_id"] != expected_id):
             return None
 
         stream = _row_to_stream(row)
@@ -368,7 +380,7 @@ async def update_stream(payload: dict[str, Any]) -> Stream | None:
             or runtime_endpoint_token != stream.endpoint_token
             or events_requested != stream.events_requested
         )
-        if delivery_configuration_changed:
+        if delivery_configuration_changed or status == "disabled":
             await db.execute("DELETE FROM set_outbox WHERE stream_id = ? AND status = 'pending'", (stream.stream_id,))
         elif status == "enabled" and stream.status != "enabled":
             await db.execute(

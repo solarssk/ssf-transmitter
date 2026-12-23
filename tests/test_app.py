@@ -14,6 +14,7 @@ from app.main import app, create_app
 @pytest.fixture
 def client():
     with TestClient(app) as test_client:
+        test_client.delete("/ssf/streams", headers=MGMT_HEADERS)
         yield test_client
 
 
@@ -61,8 +62,6 @@ def test_ssf_metadata_uses_public_base_url(client: TestClient):
             "urn:ietf:rfc:8935",
         ],
         "configuration_endpoint": "https://idp.example.com/shared-signals/ssf/streams",
-        "add_subject_endpoint": "https://idp.example.com/shared-signals/ssf/streams/subjects:add",
-        "remove_subject_endpoint": "https://idp.example.com/shared-signals/ssf/streams/subjects:remove",
         "status_endpoint": "https://idp.example.com/shared-signals/ssf/status",
         "verification_endpoint": "https://idp.example.com/shared-signals/ssf/verification",
         "authorization_schemes": [{"spec_urn": "urn:ietf:rfc:6750"}],
@@ -452,3 +451,70 @@ def test_local_logout_does_not_queue_with_enabled_stream(client: TestClient, mon
     response = client.post("/webhook/authentik", content=body, headers=signed_headers(body))
     assert response.status_code == 200
     assert response.json() == {"status": "ignored", "reason": "unmapped_event"}
+
+
+def test_stream_selectors_preserve_the_current_stream(client):
+    created = create_stream(client)
+    sid = created["stream_id"]
+    client.headers.update(MGMT_HEADERS)
+    assert client.get("/ssf/streams?stream_id=stale").status_code == 404
+    assert client.get("/ssf/status?stream_id=stale").status_code == 404
+    assert client.get(f"/ssf/status?stream_id={sid}").json()["stream_id"] == sid
+    assert client.delete("/ssf/streams?stream_id=stale").status_code == 404
+    assert client.delete("/ssf/streams?stream_id=").status_code == 400
+    assert client.delete(f"/ssf/streams?stream_id=stale&stream_id={sid}").status_code == 400
+    assert client.delete(f"/ssf/streams/{sid}?stream_id=stale").status_code == 400
+    assert client.post("/ssf/verification", json={"stream_id": "stale"}).status_code == 404
+    patch = {"stream_id": "stale", "status": "paused"}
+    assert client.patch("/ssf/streams", json=patch).status_code == 404
+    assert client.patch(f"/ssf/streams/{sid}", json=patch).status_code == 400
+    assert client.get(f"/ssf/streams?stream_id={sid}").json() == created
+    patch["stream_id"] = sid
+    assert client.patch("/ssf/streams", json=patch).json()["status"] == "paused"
+    assert client.delete(f"/ssf/streams?stream_id={sid}").status_code == 204
+    assert client.get("/ssf/streams").status_code == 404
+
+
+def test_registration_race_does_not_replace_first_verified_stream(client, monkeypatch):
+    from app import database
+
+    async def verify(candidate):
+        await database.create_stream({"aud": "winner", "endpoint_url": candidate.endpoint_url})
+        return True
+
+    monkeypatch.setattr("app.routes.streams.push_verification_set", verify)
+    response = client.post(
+        "/ssf/streams",
+        headers=MGMT_HEADERS,
+        json={"aud": "late", "delivery": {"endpoint_url": "https://example.test/events"}},
+    )
+    assert response.status_code == 409
+    assert client.get("/ssf/streams", headers=MGMT_HEADERS).json()["aud"] == "winner"
+
+
+def test_subject_operations_do_not_claim_success(client):
+    for operation in ("add", "remove"):
+        assert client.post(f"/ssf/streams/subjects:{operation}", headers=MGMT_HEADERS, json={}).status_code == 501
+
+
+@pytest.mark.parametrize("requested", [None, [], ["urn:unknown"], ["urn:unknown", "session"]])
+def test_effective_events_match_queue(client, requested, monkeypatch):
+    from app.events.mapper import SESSION_REVOKED
+
+    payload = {"aud": "receiver", "delivery": {"endpoint_url": "https://example.test/events"}}
+    if requested is not None:
+        payload["events_requested"] = [SESSION_REVOKED if e == "session" else e for e in requested]
+    created = client.post("/ssf/streams", headers=MGMT_HEADERS, json=payload).json()
+    expected = created["events_supported"] if not requested else ([SESSION_REVOKED] if "session" in requested else [])
+    assert created["events_delivered"] == expected
+    body = json.dumps(
+        {
+            "action": "authentik.core.user.write",
+            "user": {"email": "sample@example.test"},
+            "context": {"changed_fields": ["is_active"], "is_active": False},
+        }
+    ).encode()
+    monkeypatch.setattr("app.events.outbox.push_signed_set", AsyncMock(return_value=True))
+    response = client.post("/webhook/authentik", content=body, headers=signed_headers(body))
+    assert response.json()["queued"] == int(SESSION_REVOKED in expected)
+    client.delete("/ssf/streams", headers=MGMT_HEADERS)

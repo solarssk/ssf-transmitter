@@ -89,6 +89,9 @@ jobs:
       - name: Test
         run: pytest --junitxml=junit.xml -o junit_family=legacy
 
+      - name: Check SSF, SET delivery and SCIM contracts
+        run: bash scripts/check-protocols.sh
+
       - name: Upload coverage to Codecov
         # Fork and Dependabot workflows cannot read repository secrets; tests still run.
         if: ${{ env.CODECOV_TOKEN != '' }}

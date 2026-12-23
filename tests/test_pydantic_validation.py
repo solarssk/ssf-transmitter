@@ -27,6 +27,7 @@ VALID_PAYLOAD = {
 @pytest.fixture
 def client():
     with TestClient(app) as test_client:
+        test_client.delete("/ssf/streams", headers=MGMT_HEADERS)
         yield test_client
 
 
@@ -67,11 +68,11 @@ def test_missing_aud_rejected(client: TestClient):
 # ---------------------------------------------------------------------------
 
 
-def test_unsupported_event_uri_rejected(client: TestClient):
+def test_unsupported_event_uri_selects_no_events(client: TestClient):
     payload = {**VALID_PAYLOAD, "events_requested": ["https://evil.example.com/custom-event"]}
     resp = client.post("/ssf/streams", json=payload, headers=MGMT_HEADERS)
-    assert resp.status_code == 422
-    assert "unsupported" in resp.text.lower()
+    assert resp.status_code == 201
+    assert resp.json()["events_delivered"] == []
 
 
 def test_all_supported_event_uris_accepted(client: TestClient):
@@ -176,6 +177,7 @@ def test_invalid_status_on_create_rejected(client: TestClient):
 
 def test_valid_statuses_on_create_accepted(client: TestClient):
     for status in ("enabled", "paused", "disabled"):
+        client.delete("/ssf/streams", headers=MGMT_HEADERS)
         payload = {**VALID_PAYLOAD, "status": status}
         resp = client.post("/ssf/streams", json=payload, headers=MGMT_HEADERS)
         assert resp.status_code == 201, f"status={status!r} should be accepted"
@@ -200,14 +202,15 @@ def test_patch_extra_field_rejected(client: TestClient):
     assert resp.status_code == 422
 
 
-def test_patch_unsupported_event_uri_rejected(client: TestClient):
+def test_patch_unsupported_event_uri_selects_no_events(client: TestClient):
     client.post("/ssf/streams", json=VALID_PAYLOAD, headers=MGMT_HEADERS)
     resp = client.patch(
         "/ssf/streams",
         json={"events_requested": ["https://attacker.example/evil"]},
         headers=MGMT_HEADERS,
     )
-    assert resp.status_code == 422
+    assert resp.status_code == 200
+    assert resp.json()["events_delivered"] == []
 
 
 def test_patch_multi_value_aud_rejected(client: TestClient):

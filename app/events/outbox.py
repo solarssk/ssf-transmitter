@@ -41,7 +41,7 @@ async def enqueue_events(streams: list[Stream], events: list[MappedEvent], email
         if stream.status != "enabled":
             continue
         for event in events:
-            if stream.events_requested and event.uri not in stream.events_requested:
+            if event.uri not in stream.events_delivered:
                 continue
             token = sign_set(
                 event_uri=event.uri,

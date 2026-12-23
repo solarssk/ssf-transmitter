@@ -48,7 +48,7 @@ On an approved dedicated test account, verify all of the following:
 1. Public transmitter JWKS matches the signing key.
 2. Apple accepts a verification SET.
 3. An authenticated test webhook is queued and its signed SET reaches Apple.
-4. Apple returns HTTP 202 and the test queue has no pending or blocked item.
+4. Apple returns HTTP 202 with an empty body and the test queue has no pending or blocked item.
 
 Live validation of main commit `5d17adf` exercised this path with the corrected
 issuer in an isolated application and temporary SQLite database. Apple
@@ -75,3 +75,23 @@ just because the issuer changed; unrelated failures may also be present.
 See [delivery queue operations](API.md#get-ssfdeliverystatus) for inspection,
 retry, and discard endpoints. Existing events should be regenerated only
 from an authoritative source or an explicitly reviewed operator action.
+
+
+## Regression checks before release
+
+Run `bash scripts/check-protocols.sh` after installing the locked test dependencies.
+The required CI test job runs this command on pull requests. It uses temporary
+keys and SQLite data. A failure or an empty test group fails the step.
+
+| Contract | Checks |
+|---|---|
+| [SSF 1.0](https://openid.net/specs/openid-sharedsignals-framework-1_0.html) | Discovery, stream IDs and conflicts, event selection, verification state |
+| [RFC 8417](https://www.rfc-editor.org/rfc/rfc8417) and [RFC 8935](https://www.rfc-editor.org/rfc/rfc8935) | SET claims and signatures against public JWKS, push receipts, retries |
+| Authentik and [SCIM 2.0](https://www.rfc-editor.org/rfc/rfc7644) | Source pagination, directory listing, reconciliation and upstream errors |
+
+These are selected contract tests. They do not certify the product. Review
+the [OpenID Foundation SSF test plans](https://openid.net/certification/ssf_testing/)
+separately. Before rollout, check Apple registration and reconnection on a
+dedicated test deployment. Confirm how the receiver handles a duplicate
+registration (409), subject capability discovery and empty 202 receipts.
+Do not delete a live stream as a connectivity test.

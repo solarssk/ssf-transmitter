@@ -1,7 +1,6 @@
 """SSF 1.0 SET claims conformance tests.
 
-Decodes generated JWTs without verifying the signature and asserts that
-all required claims match the final SSF Framework 1.0 specification.
+Check claims separately and verify signed tokens with the published JWKS.
 """
 
 from __future__ import annotations
@@ -255,7 +254,8 @@ def test_verification_jwt_not_logged(caplog):
         )
 
         mock_response = MagicMock()
-        mock_response.status_code = 200
+        mock_response.status_code = 202
+        mock_response.content = b""
 
         mock_client = AsyncMock()
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -276,3 +276,34 @@ def test_verification_jwt_not_logged(caplog):
     # JWT header is a stable base64 fingerprint — must not appear anywhere in logs
     token = sign_verification_set(audience=AUDIENCE, stream_id=STREAM_ID)
     assert token.split(".")[0] not in caplog.text
+
+
+def test_receiver_can_verify_both_set_types_with_the_published_jwks():
+    import jwt
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        issuer = client.get("/.well-known/ssf-configuration").json()["issuer"]
+        jwks = client.get("/jwks.json").json()["keys"]
+        regular = sign_set(event_uri=EVENT_URI, audience=AUDIENCE, email=EMAIL)
+        verification = sign_verification_set(audience=AUDIENCE, stream_id=STREAM_ID, state="correlation")
+    for token in (regular, verification):
+        header = jwt.get_unverified_header(token)
+        assert header["typ"] == "secevent+jwt"
+        key = next(jwk for jwk in jwks if jwk["kid"] == header["kid"])
+        claims = jwt.decode(
+            token,
+            jwt.PyJWK.from_dict(key).key,
+            algorithms=["RS256"],
+            issuer=issuer,
+            audience=AUDIENCE,
+            options={"require": ["iat", "jti", "events", "sub_id"]},
+        )
+        if token == regular:
+            assert EVENT_URI in claims["events"]
+        else:
+            assert (
+                claims["events"]["https://schemas.openid.net/secevent/ssf/event-type/verification"]["state"]
+                == "correlation"
+            )
