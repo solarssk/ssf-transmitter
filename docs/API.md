@@ -317,6 +317,23 @@ wrong key blocks affected deliveries rather than sending unreadable data.
 
 ---
 
+## Admin browser routes
+
+These routes exist only when [OIDC is enabled](Admin-OIDC.md). They are excluded
+from the machine OpenAPI schema. All paths are relative to the configured public URL.
+
+| Method and path | Behavior |
+|---|---|
+| `GET /admin` | Show the role and available actions or redirect to sign-in |
+| `GET /admin/login` | Start a browser-bound OIDC code flow |
+| `GET /admin/oidc/callback` | Consume a pending sign-in and establish a new session |
+| `GET /admin/session` | Return the current role and CSRF value for a signed-in browser |
+| `POST /admin/logout` | Revoke the local session and redirect to the root |
+| `POST /admin/apple-scim/authorize` | Start Apple authorization for an administrator and redirect the browser |
+
+Both POSTs require the current session's `X-CSRF-Token` header or a URL-encoded
+form with only the `csrf` field. A browser cookie cannot authorize machine requests.
+
 ## Apple SCIM
 
 ### `GET /apple-scim/status`
@@ -349,7 +366,10 @@ failures. Other incomplete directory reads still return `502`.
 
 ### `GET /apple-scim/callback`
 
-Public OAuth callback, protected by a single-use, time-limited state.
+The callback requires a single-use, time-limited state. With console login enabled,
+it also requires the same administrator session that initiated the handoff.
+In this mode `GET /apple-scim/authorize` redirects to the console without starting
+an Apple authorization. With console login disabled the original flow remains available.
 `409 Conflict` means another Apple sync or authorization is running; the
 authorization code has not been exchanged. Retry the callback after that
 operation, or start authorization again if the code or state expired.

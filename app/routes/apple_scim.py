@@ -27,9 +27,10 @@ import time
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
+from app.admin_sessions import Role, require_session
 from app.auth import require_management_auth
 from app.config import settings
 from app.history import track_sync
@@ -39,7 +40,6 @@ from app.scim.authentik import get_users
 from app.scim.coordination import AppleScimBusy, scim_operation, sync_schedule, token_lock
 from app.scim.token import APPLE_TOKEN_URL, get_valid_access_token, load_tokens, save_tokens, valid_grant
 from app.security.http_logging import json_key_summary, response_metadata
-from app.security.log_sanitize import sanitize_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ APPLE_AUTH_URL = settings.apple_scim_authorize_url
 router = APIRouter(prefix="/apple-scim", tags=["Apple SCIM"])
 
 _STATE_TTL_SECONDS = 600  # OAuth state valid for 10 minutes
-_pending_states: dict[str, float] = {}  # state -> monotonic timestamp created
+_pending_states: dict[str, tuple[float, str | None]] = {}
 
 # Holds references to fire-and-forget background tasks so they are not
 # garbage-collected before they finish.
@@ -58,15 +58,15 @@ _background_tasks: set[asyncio.Task[None]] = set()
 def _cleanup_expired_states() -> None:
     """Remove OAuth states older than _STATE_TTL_SECONDS."""
     now = time.monotonic()
-    expired = [s for s, ts in _pending_states.items() if now - ts > _STATE_TTL_SECONDS]
+    expired = [s for s, (ts, _) in _pending_states.items() if now - ts > _STATE_TTL_SECONDS]
     for state in expired:
         del _pending_states[state]
 
 
-def _add_state(state: str) -> None:
+def _add_state(state: str, binding: str | None = None) -> None:
     """Register a new OAuth state with its creation timestamp."""
     _cleanup_expired_states()
-    _pending_states[state] = time.monotonic()
+    _pending_states[state] = (time.monotonic(), binding)
 
 
 def _consume_state(state: str) -> bool:
@@ -100,9 +100,15 @@ def _require_scim_configured() -> None:
 @router.get(
     "/authorize",
     summary="Start Apple OAuth to authorize SCIM sync",
-    responses={503: {"description": "Apple SCIM sync is not configured"}},
+    status_code=307,
+    response_class=RedirectResponse,
+    responses={
+        303: {"description": "Continue in the enabled OIDC console"},
+        307: {"description": "Redirect to Apple when the console is disabled"},
+        503: {"description": "Apple SCIM sync is not configured"},
+    },
 )
-async def authorize() -> RedirectResponse:
+async def authorize(request: Request) -> RedirectResponse:
     """Redirect the admin to Apple's login page to authorize SCIM access.
 
     Visit this URL once after initial setup and once per year when the
@@ -110,9 +116,16 @@ async def authorize() -> RedirectResponse:
     A cryptographically-random ``state`` value is generated and stored
     server-side to prevent CSRF attacks during the OAuth callback.
     """
+    if request.app.state.admin_sessions is not None:
+        return RedirectResponse(settings.public_url("/admin"), status_code=303)
+    return RedirectResponse(url=apple_authorization_url())
+
+
+def apple_authorization_url(binding: str | None = None) -> str:
+    """Bind the Apple handoff to the initiating admin session when enabled."""
     _require_scim_configured()
     state = secrets.token_urlsafe(32)
-    _add_state(state)
+    _add_state(state, binding)
     callback_url = settings.public_url("/apple-scim/callback")
     params = {
         "client_id": settings.apple_scim_client_id,
@@ -122,7 +135,17 @@ async def authorize() -> RedirectResponse:
     }
     url = f"{APPLE_AUTH_URL}?{urlencode(params)}"
     logger.info("Apple SCIM: redirecting admin to Apple OAuth callback_url=%s", callback_url)
-    return RedirectResponse(url=url)
+    return url
+
+
+def _check_callback_session(request: Request) -> None:
+    if request.app.state.admin_sessions is None:
+        return
+    session = require_session(request)
+    states = request.query_params.getlist("state")
+    binding = _pending_states.get(states[0], (0, None))[1] if len(states) == 1 else None
+    if session.role is not Role.ADMIN or binding != session.apple_binding:
+        raise HTTPException(403, "Apple authorization requires the initiating admin session")
 
 
 @router.get(
@@ -133,6 +156,8 @@ async def authorize() -> RedirectResponse:
             "description": "Missing 'code' or 'state' parameter, invalid/expired state "
             "(CSRF check failed), or Apple returned an OAuth error via ?error="
         },
+        401: {"description": "The enabled console requires a signed-in session"},
+        403: {"description": "The callback does not belong to this administrator session"},
         409: {"description": "Another Apple SCIM sync or authorization is in progress"},
         502: {
             "description": "Network error, or Apple rejected the authorization code "
@@ -141,6 +166,17 @@ async def authorize() -> RedirectResponse:
         503: {"description": "Apple SCIM sync is not configured"},
     },
 )
+async def apple_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> dict:
+    """Check the initiating browser before accepting an Apple OAuth result."""
+    _check_callback_session(request)
+    return await callback(code=code, state=state, error=error)
+
+
 async def callback(
     code: str | None = None,
     state: str | None = None,
@@ -156,8 +192,9 @@ async def callback(
     _require_scim_configured()
 
     if error:
-        logger.error("Apple SCIM: OAuth error from Apple error=%s", sanitize_for_log(error))
-        raise HTTPException(status_code=400, detail=f"Apple returned an OAuth error: {error}")
+        logger.warning("Apple SCIM: authorization declined or failed")
+        category = "access_denied" if error == "access_denied" else "authorization_failed"
+        raise HTTPException(status_code=400, detail=f"Apple returned an OAuth error: {category}")
 
     if not code:
         raise HTTPException(status_code=400, detail="Missing 'code' parameter in callback")

@@ -27,3 +27,5 @@ check_contract "SSF discovery, stream lifecycle, signed SETs and push receipts" 
     tests/test_verification_endpoint.py tests/test_pusher.py tests/test_outbox.py
 check_contract "Authentik source paging and Apple SCIM reconciliation" \
     tests/test_scim_authentik.py tests/test_scim_sync_failures.py tests/test_scim_users_differ.py
+check_contract "OIDC code flow, browser sessions and Apple authorization handoff" \
+    tests/test_admin_oidc.py tests/test_admin_sessions.py

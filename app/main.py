@@ -18,13 +18,15 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 import app.config as config
+from app.admin_oidc import Provider
+from app.admin_sessions import Sessions
 from app.config import configure_logging, settings
 from app.crypto import ensure_keys
 from app.database import init_db
 from app.events.outbox import delivery_loop
 from app.history import track_sync
 from app.rate_limit import limiter
-from app.routes import apple_scim, jwks, root, streams, verification, webhook, wellknown
+from app.routes import admin, apple_scim, jwks, root, streams, verification, webhook, wellknown
 from app.runtime_settings import InvalidStoredSettings, directory_sync, read_settings
 from app.scim.coordination import sync_schedule
 from app.startup import quarantine_undecryptable_receiver_tokens, run_preflight_checks
@@ -195,6 +197,12 @@ def create_app() -> FastAPI:
     application.include_router(verification.router)
     application.include_router(webhook.router)
     application.include_router(apple_scim.router)
+    provider = Provider.from_env(cfg)
+    application.state.admin_sessions = None
+    if provider is not None:
+        sessions = Sessions(provider.grants)
+        application.state.admin_sessions = sessions
+        application.include_router(admin.console_router(provider, sessions, cfg))
     root.register_exception_handlers(application)
     return application
 

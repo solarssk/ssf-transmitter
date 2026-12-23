@@ -73,3 +73,28 @@ def test_logging_color_disabled_uses_plain_formatter(monkeypatch):
     from app.config import configure_logging
 
     configure_logging()  # must not raise; no colorlog import attempted
+
+
+def test_access_log_discards_request_queries_before_formatting():
+    from app.config import _HealthcheckFilter
+
+    target = "/shared-signals/admin/callback?code=example&state=login"
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        "",
+        0,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:99", "GET", target, "1.1", 303),
+        None,
+    )
+    assert _HealthcheckFilter().filter(record)
+    assert record.getMessage() == '127.0.0.1:99 - "GET /shared-signals/admin/callback HTTP/1.1" 303'
+    assert "code=" not in repr(record.args)
+
+
+def test_unknown_access_log_format_with_query_is_not_forwarded():
+    from app.config import _HealthcheckFilter
+
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, "GET /apple-scim/callback?state=test", (), None)
+    assert not _HealthcheckFilter().filter(record)

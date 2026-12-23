@@ -661,3 +661,10 @@ def test_callback_non_json_grant_is_rejected(client, monkeypatch):
     response = client.get("/apple-scim/callback", params={"state": "bad-response", "code": "sample"})
     assert response.status_code == 502
     assert "untrusted response" not in response.text
+
+
+def test_callback_omits_arbitrary_error_values(client, monkeypatch, caplog):
+    monkeypatch.setattr(scim_routes, "settings", _configured_settings())
+    response = client.get("/apple-scim/callback", params={"error": "private-provider-detail"})
+    assert response.status_code == 400
+    assert "private-provider-detail" not in response.text + caplog.text
