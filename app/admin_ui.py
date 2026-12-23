@@ -36,7 +36,7 @@ def _page(content: str, *, status: int = 200, script: str = "", apple: str = "")
     # Browsers may also check the destination of the 303 after the local authorization POST.
     if apple:
         origin = urlsplit(apple).netloc
-        if not re.fullmatch(r"[a-zA-Z0-9.-]+(?::[0-9]+)?", origin):
+        if not re.fullmatch(r"[a-zA-Z0-9.-]+(?::\d+)?", origin, flags=re.ASCII):
             raise ValueError("Invalid Apple authorization host")
         forms += " https://" + origin
     policy = (

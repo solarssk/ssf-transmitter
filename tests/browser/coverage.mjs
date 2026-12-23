@@ -24,12 +24,13 @@ const settings = {revision:0,values:{group_id:null,sync_interval:3600,update_mod
   sources:{group_id:"default",sync_interval:"default",update_mode:"default",allow_username_recovery:"default"}};
 const received = [];
 let scene = "admin", failure = null, scim = true, stored = false, history = false;
+let latestSync = completed;
 function overview() {
   const d = data.receiver;
   return {observed_at:now,stream:d.status,pending:d.pending,blocked:history?2:0,capacity:100,
     oldest_pending_at:history?now-7200:null,next_retry_at:history?now-10:null,last_accepted_at:history?now-20:null,
     scim_enabled:scim,apple_grant_stored:stored,next_sync_at:stored?now+600:null,last_sync_at:stored?now-50:null,
-    last_sync:stored?completed:null,last_complete_at:stored?now-50:null,
+    last_sync:stored?latestSync:null,last_complete_at:stored?now-50:null,
     deliveries:history?[[now-20,"delivered"],[now-30,"cancelled"],[now-60,"retry_timeout"]]:[],
     syncs:stored?[[now-50,completed]]:[]};
 }
@@ -179,13 +180,17 @@ try{
   await click("continue");await click("previous");await click("continue");await click("continue");await click("continue");
   await wait(element("guide")+".hidden");
   await tab("stream");
+  assert.equal(await js("document.querySelector('#events').closest('fieldset').getAttribute('aria-labelledby')"),"events-label");
   await click("toggle-stream");await confirm();await expectText("receiver-state","Paused");
   await click("toggle-stream");await confirm();await expectText("receiver-state","Enabled");
   await click("verify");await expectText("receiver-result","Test SET accepted");
   failure={route:"receiver",method:"PATCH",status:502};
   await click("verify");await expectText("receiver-result","did not confirm");
   await edit("audience","discarded");await js("document.querySelector('#receiver-form [data-discard]').click()");assert.equal(await js(element("audience")+".value"),"apple");
-  await tab("hook");await edit("auth-mode","hmac");await edit("credential","fixture-secret".repeat(4));
+  await tab("hook");await edit("intake",false);
+  await submit("webhook-form");await confirm();await expectText("intake-state","Paused");
+  assert(await js(element("test-hook")+".disabled"));
+  await edit("intake",true);await edit("auth-mode","hmac");await edit("credential","fixture-secret".repeat(4));
   await submit("webhook-form");await confirm();await expectText("webhook-result","Webhook saved");
   await tab("directory");await wait("!"+element("editor")+".hidden");
   await edit("scope","group");await edit("group_id","705333c9-4088-47db-9572-a3386001c7d3");await edit("allow_username_recovery",true);
@@ -197,7 +202,19 @@ try{
   await submit("oidc-form");await confirm();await expectText("oidc-result","trusted issuer");
   await js("document.querySelector('#oidc-form [data-discard]').click()");
   await tab("overview");
-  history=true;stored=true;data.receiver.pending=100;
+  data.receiver.pending=1;
+  await click("refresh");await expectText("queue-state","Pending");
+  history=true;stored=true;latestSync={...completed,status:"failed",reason:"authorization_failed"};
+  await click("refresh");await expectText("queue-state","Needs attention");
+  await tab("directory");await expectText("connection-help","Apple rejected");
+  await edit("unit","60");await edit("sync_interval","3");
+  await click("save");await confirm();await expectText("save-status","Changes saved");
+  assert.equal(await js(element("unit")+".value"),"60");
+  await edit("unit","1");await edit("sync_interval","59");
+  await click("save");await confirm();await expectText("save-status","Changes saved");
+  assert.equal(await js(element("unit")+".value"),"1");
+  await tab("overview");
+  latestSync=completed;data.receiver.pending=100;
   await click("refresh");await expectText("queue-state","Queue full");
   await tab("deliveries");await expectText("attempts","Cancelled");
   await js(element("tab-deliveries")+".dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}))");
@@ -207,8 +224,10 @@ try{
   await click("refresh");await expectText("notice","Could not load service data");
   await click("refresh");await wait(element("notice")+".hidden");
   await collect();
-  scim=false;stored=false;data.receiver.status="disabled";
   await navigate("viewer");
+  await tab("directory");await expectText("connection-help","Only administrators");
+  scim=false;stored=false;data.receiver.status="disabled";
+  await click("refresh");
   assert(await js(element("tab-stream")+".hidden"));
   await expectText("grant","Not configured");
   await tab("directory");

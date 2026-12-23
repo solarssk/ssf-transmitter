@@ -50,7 +50,15 @@ async def _current() -> tuple[database.Stream | None, int, str]:
     return stream, pending, hmac.digest(_revision_key, data, "sha256").hex()
 
 
-@connections_router.get("/connections")
+@connections_router.get(
+    "/connections",
+    responses={
+        401: {"description": "Session required"},
+        403: {"description": "Administrator access and CSRF validation required"},
+        429: {"description": "Rate limit exceeded"},
+        503: {"description": "Configuration unavailable"},
+    },
+)
 @limiter.limit("30/minute")
 async def connections(request: Request) -> dict[str, Any]:
     if require_session(request).role is not Role.ADMIN:
@@ -126,15 +134,36 @@ async def _verify_receiver(state: Integrations, candidate: database.Stream) -> N
         raise HTTPException(502, "Verification failed")
 
 
-async def _apply_receiver(state: Integrations, actor: Session, body: ReceiverCommand) -> None:
+async def _receiver_edit(actor: Session, body: ReceiverCommand) -> database.ConsoleEdit:
     stream, pending, revision = await _current()
-    action = body.action
     if revision != body.revision:
         raise database.StreamChangedError
+    action = body.action
     destructive = action in {"register", "edit", "delete"}
     if destructive and (pending != body.pending or ((pending or action == "delete") and not body.confirm)):
         raise database.StreamChangedError
-    edit = database.ConsoleEdit(stream, pending if destructive else None, actor.subject, action)
+    return database.ConsoleEdit(stream, pending if destructive else None, actor.subject, action)
+
+
+async def _update_receiver(
+    state: Integrations, stream: database.Stream, body: ReceiverCommand, edit: database.ConsoleEdit
+) -> None:
+    candidate = _candidate(stream, body)
+    await _verify_receiver(state, candidate)
+    patch: dict[str, Any] = {
+        "aud": candidate.aud,
+        "events_requested": candidate.events_requested,
+        "endpoint_url": candidate.endpoint_url,
+    }
+    if body.token and body.token.get_secret_value():
+        patch["delivery"] = {"endpoint_url_token": candidate.endpoint_token}
+    await database.update_stream(patch, expected_id=stream.stream_id, edit=edit)
+
+
+async def _apply_receiver(state: Integrations, actor: Session, body: ReceiverCommand) -> None:
+    edit = await _receiver_edit(actor, body)
+    stream = edit.stream
+    action = body.action
     if stream is None:
         if action != "register":
             raise database.StreamChangedError
@@ -145,16 +174,7 @@ async def _apply_receiver(state: Integrations, actor: Session, body: ReceiverCom
     if action == "register":
         raise database.StreamChangedError
     if action == "edit":
-        candidate = _candidate(stream, body)
-        await _verify_receiver(state, candidate)
-        patch: dict[str, Any] = {
-            "aud": candidate.aud,
-            "events_requested": candidate.events_requested,
-            "endpoint_url": candidate.endpoint_url,
-        }
-        if body.token and body.token.get_secret_value():
-            patch["delivery"] = {"endpoint_url_token": candidate.endpoint_token}
-        await database.update_stream(patch, expected_id=stream.stream_id, edit=edit)
+        await _update_receiver(state, stream, body, edit)
         return
     if action in {"verify", "resume"}:
         await _verify_receiver(state, stream)
@@ -168,7 +188,19 @@ async def _apply_receiver(state: Integrations, actor: Session, body: ReceiverCom
         )
 
 
-@connections_router.patch("/receiver")
+@connections_router.patch(
+    "/receiver",
+    responses={
+        401: {"description": "Session required"},
+        403: {"description": "Administrator access and CSRF validation required"},
+        409: {"description": "Configuration changed"},
+        413: {"description": "Request too large"},
+        415: {"description": "Expected JSON"},
+        422: {"description": "Invalid configuration"},
+        429: {"description": "Rate limit exceeded"},
+        502: {"description": "Connection verification failed"},
+    },
+)
 @limiter.limit("10/minute")
 async def receiver(request: Request) -> dict[str, bool]:
     actor, command = await _command(request, ReceiverCommand)
@@ -181,7 +213,18 @@ async def receiver(request: Request) -> dict[str, bool]:
     return {"ok": True}
 
 
-@connections_router.patch("/webhook")
+@connections_router.patch(
+    "/webhook",
+    responses={
+        401: {"description": "Session required"},
+        403: {"description": "Administrator access and CSRF validation required"},
+        409: {"description": "Configuration changed"},
+        413: {"description": "Request too large"},
+        415: {"description": "Expected JSON"},
+        422: {"description": "Invalid configuration"},
+        429: {"description": "Rate limit exceeded"},
+    },
+)
 @limiter.limit("10/minute")
 async def update_hook(request: Request) -> dict[str, bool]:
     actor, command = await _command(request, WebhookCommand)
@@ -195,7 +238,18 @@ async def update_hook(request: Request) -> dict[str, bool]:
     return {"ok": True}
 
 
-@connections_router.patch("/webhook-test")
+@connections_router.patch(
+    "/webhook-test",
+    responses={
+        401: {"description": "Session required"},
+        403: {"description": "Administrator access and CSRF validation required"},
+        409: {"description": "Configuration changed"},
+        413: {"description": "Request too large"},
+        415: {"description": "Expected JSON"},
+        422: {"description": "Invalid configuration"},
+        429: {"description": "Rate limit exceeded"},
+    },
+)
 @limiter.limit("10/minute")
 async def test_hook(request: Request) -> dict[str, bool]:
     _, command = await _command(request, ConsoleCommand)
@@ -221,7 +275,20 @@ async def test_hook(request: Request) -> dict[str, bool]:
     return {"ok": True}
 
 
-@connections_router.patch("/oidc")
+@connections_router.patch(
+    "/oidc",
+    responses={
+        401: {"description": "Session required"},
+        403: {"description": "Administrator access and CSRF validation required"},
+        409: {"description": "Configuration changed"},
+        413: {"description": "Request too large"},
+        415: {"description": "Expected JSON"},
+        422: {"description": "Invalid configuration"},
+        429: {"description": "Rate limit exceeded"},
+        502: {"description": "Connection verification failed"},
+        503: {"description": "Configuration unavailable"},
+    },
+)
 @limiter.limit("5/minute")
 async def try_login(request: Request, response: Response) -> dict[str, str]:
     actor, command = await _command(request, LoginCommand)

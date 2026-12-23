@@ -25,7 +25,7 @@ h1,h2,h3,p,ul,ol,dl,dd,fieldset { margin:0; padding:0; border:0 }
 h1 { font-size:24px; line-height:1.25; font-weight:600; letter-spacing:-.01em }
 h2 { font-size:16px; line-height:1.25; font-weight:600 }
 h3,label { font-size:14px; font-weight:600 }
-p,dt,small,time,.foot,#freshness,.role,#capacity { color:var(--muted); font-size:13px }
+p,output,dt,small,time,.foot,#freshness,.role,#capacity { color:var(--muted); font-size:13px }
 small { display:block; font-size:12px; font-weight:400; margin-top:4px }
 a { color:var(--accent); text-decoration:none; font-weight:500 }
 a:hover { text-decoration:underline }
@@ -115,11 +115,11 @@ details p { margin-top:8px; max-width:75ch }
 .field p,#settings-error button { margin-top:6px }
 input,select { width:100%; min-width:0 }
 input:disabled,select:disabled { cursor:not-allowed; color:var(--muted); background:var(--sunken); opacity:1 }
-input[role=switch] { appearance:none; flex:none; background:#748198; min-height:0; width:34px; height:20px; border:0; border-radius:12px; margin:0; padding:3px }
-input[role=switch]::before { content:""; display:block; background:white; width:14px; height:14px; border-radius:50% }
-input[role=switch]:checked { background:var(--button) }
-input[role=switch]:checked::before { transform:translateX(14px) }
-input[role=switch]:disabled { opacity:.65 }
+input.switch { appearance:none; flex:none; background:#748198; min-height:0; width:34px; height:20px; border:0; border-radius:12px; margin:0; padding:3px }
+input.switch::before { content:""; display:block; background:white; width:14px; height:14px; border-radius:50% }
+input.switch:checked { background:var(--button) }
+input.switch:checked::before { transform:translateX(14px) }
+input.switch:disabled { opacity:.65 }
 .check { min-height:36px; font-weight:400 }
 #group { margin-top:12px }
 #group label { display:block; font-size:13px; margin-bottom:4px }

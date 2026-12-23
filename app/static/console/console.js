@@ -128,6 +128,11 @@ const outcomes = {
   ok:"Complete", partial:"Partial", failed:"Failed"
 };
 
+function outcomeTone(result) {
+  if (result === "ok" || result === "delivered") return "good";
+  return result === "cancelled" ? "" : "warn";
+}
+
 function showHistory(id, entries, empty) {
   const list = el(id);
   list.replaceChildren();
@@ -143,8 +148,7 @@ function showHistory(id, entries, empty) {
     const detail = document.createElement("span");
     const when = document.createElement("time");
     const result = item.status || item;
-    const good = result === "ok" || result === "delivered";
-    badge(status, outcomes[result], good ? "good" : result === "cancelled" ? "" : "warn");
+    badge(status, outcomes[result], outcomeTone(result));
     detail.textContent = item.status ? "Directory sync" : "Event delivery";
     if (id === "runs") {
       detail.textContent = [item.created + " created", item.updated + " updated", item.skipped + " skipped",
@@ -157,17 +161,25 @@ function showHistory(id, entries, empty) {
   }
 }
 
-function showData(data) {
+function showStream(data) {
   const enabled = data.stream === "enabled";
   const states = {enabled:"Enabled", paused:"Paused", disabled:"Disabled", null:"Not registered"};
   badge(el("state"), states[data.stream], enabled ? "good" : "warn");
-  text("stream-help", !data.stream ? "Connect a receiver to deliver security events." :
-    enabled ? "Last receipt · " + date(data.last_accepted_at, "None yet") :
-    data.stream === "paused" ? "Pending deliveries are on hold." : "Event delivery is disabled.");
+  let help = "Event delivery is disabled.";
+  if (!data.stream) help = "Connect a receiver to deliver security events.";
+  else if (enabled) help = "Last receipt · " + date(data.last_accepted_at, "None yet");
+  else if (data.stream === "paused") help = "Pending deliveries are on hold.";
+  text("stream-help", help);
+}
+
+function showQueue(data) {
   const used = data.pending + data.blocked;
   const full = used >= data.capacity;
-  badge(el("queue-state"), full ? "Queue full" : data.blocked ? "Needs attention" : used ? "Pending" : "Empty",
-    full || data.blocked ? "warn" : "");
+  let label = "Empty";
+  if (full) label = "Queue full";
+  else if (data.blocked) label = "Needs attention";
+  else if (used) label = "Pending";
+  badge(el("queue-state"), label, full || data.blocked ? "warn" : "");
   text("queue-help", data.pending + " pending · " + data.blocked + " blocked");
   text("pending", data.pending);
   text("blocked", data.blocked);
@@ -177,22 +189,44 @@ function showData(data) {
   text("retry", due !== null && due <= data.observed_at ? "Due now" : date(due, "None scheduled"));
   text("capacity", used.toLocaleString() + " of " + data.capacity.toLocaleString() + " queue slots used");
   text("accepted", "Last confirmed receipt across all streams · " + date(data.last_accepted_at, "None yet"));
+}
+
+function directoryHelp(data) {
+  if (!data.scim_enabled) return "Set the Apple and Authentik credentials in the deployment to enable sync.";
+  if (!admin) return "Only administrators can change this connection.";
+  if (!data.apple_grant_stored) return "Check the user scope first. SSF starts a sync after authorization.";
+  if (data.last_sync?.reason === "authorization_failed") return "Apple rejected the last sync. Check authorization.";
+  return "";
+}
+
+function showDirectoryBadges(data) {
   const run = data.last_sync;
   const stored = data.apple_grant_stored;
   const ready = data.scim_enabled;
-  const grant = !ready ? "Not configured" : stored ? "Authorization stored" : "Authorization required";
-  badge(el("grant"), grant, !ready ? "" : stored ? "good" : "warn");
-  badge(el("sync"), ready && stored ? (run ? outcomes[run.status] : "No runs") : grant,
-    !ready ? "" : stored && run?.status === "ok" ? "good" : "warn");
+  let grant = "Not configured";
+  let grantTone = "";
+  let syncTone = "";
+  let syncLabel = grant;
+  if (ready) {
+    grant = stored ? "Authorization stored" : "Authorization required";
+    grantTone = stored ? "good" : "warn";
+    syncLabel = grant;
+    if (stored) syncLabel = run ? outcomes[run.status] : "No runs";
+    syncTone = stored && run?.status === "ok" ? "good" : "warn";
+  }
+  badge(el("grant"), grant, grantTone);
+  badge(el("sync"), syncLabel, syncTone);
+}
+
+function showDirectory(data) {
+  showDirectoryBadges(data);
+  const stored = data.apple_grant_stored;
   text("sync-help", "Last sync · " + date(data.last_sync_at, "None yet"));
   text("open-directory", admin ? "Manage sync" : "View sync");
   text("ran", date(data.last_sync_at));
   text("complete", date(data.last_complete_at));
   text("next", date(data.next_sync_at, "Not scheduled"));
-  const help = !ready ? "Set the Apple and Authentik credentials in the deployment to enable sync." :
-    !admin ? "Only administrators can change this connection." :
-    !stored ? "Check the user scope first. SSF starts a sync after authorization." :
-    run?.reason === "authorization_failed" ? "Apple rejected the last sync. Check authorization." : "";
+  const help = directoryHelp(data);
   text("connection-help", help);
   el("apple-actions").hidden = !el("apple");
   el("connection-help").hidden = !help;
@@ -200,6 +234,12 @@ function showData(data) {
     text("authorize", stored ? "Reauthorize Apple SCIM" : "Authorize Apple SCIM");
     el("authorize").classList.toggle("primary", !stored);
   }
+}
+
+function showData(data) {
+  showStream(data);
+  showQueue(data);
+  showDirectory(data);
   showHistory("attempts", data.deliveries, "No delivery attempts recorded.");
   showHistory("runs", data.syncs, "No completed sync runs yet.");
   const recent = [...data.syncs, ...data.deliveries].sort((a,b) => b[0] - a[0]).slice(0, 5);
@@ -291,6 +331,12 @@ function updateForm() {
   text("save-status", edited ? "Unsaved changes" : "");
 }
 
+function timeUnit(seconds) {
+  if (seconds % 3600 === 0) return 3600;
+  if (seconds % 60 === 0) return 60;
+  return 1;
+}
+
 function populate(data) {
   needsReload = false;
   settings = data;
@@ -298,7 +344,7 @@ function populate(data) {
   scope.value = values.group_id ? "group" : "all";
   group.value = values.group_id || "";
   const seconds = values.sync_interval;
-  unit.value = seconds % 3600 === 0 ? "3600" : seconds % 60 === 0 ? "60" : "1";
+  unit.value = String(timeUnit(seconds));
   interval.value = seconds / Number(unit.value);
   mode.value = values.update_mode;
   recovery.checked = values.allow_username_recovery;
@@ -307,7 +353,7 @@ function populate(data) {
     const locked = source === "environment";
     el(field).disabled = locked;
     const hint = el("source-" + field);
-    hint.textContent = locked ? "Locked by ENV" : source === "database" ? "Saved" : "Default";
+    hint.textContent = ({environment:"Locked by ENV",database:"Saved",default:"Default"})[source];
     hint.title = locked ? "APPLE_SCIM_" + field.toUpperCase() + " · Restart after changing ENV" : "";
   }
   scope.disabled = group.disabled;
@@ -343,8 +389,10 @@ async function loadSettings() {
 
 function describe(name, value) {
   if (name === "group_id") return value || "All internal users";
-  if (name === "sync_interval") return value % 3600 === 0 ? value / 3600 + " h" :
-    value % 60 === 0 ? value / 60 + " min" : value + " s";
+  if (name === "sync_interval") {
+    const divisor = timeUnit(value);
+    return value / divisor + " " + {3600:"h",60:"min",1:"s"}[divisor];
+  }
   if (name === "update_mode") return Array.from(mode.options).find(option => option.value === value).textContent;
   return value ? "On" : "Off";
 }
@@ -430,10 +478,9 @@ document.querySelector(".columns").classList.toggle("viewer", !admin);
 window.addEventListener("beforeunload", event => {
   if (!expired && (dirty() || (admin && unsaved.size))) {
     event.preventDefault();
-    event.returnValue = true;
   }
 });
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 /* integrations */
 selectTab(location.hash.slice(1));
-void refresh();
+window.addEventListener("DOMContentLoaded", refresh);

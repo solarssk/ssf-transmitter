@@ -15,7 +15,7 @@
           <p id="endpoint-hint"></p></div></div>
         <div class="field"><label for="token">Bearer token</label><div><input id="token" type="password" autocomplete="new-password">
           <p id="token-hint"></p></div></div>
-        <div class="field"><h3 id="events-label">Events</h3><div id="events" role="group" aria-labelledby="events-label"></div></div>
+        <div class="field"><h3 id="events-label">Events</h3><fieldset aria-labelledby="events-label"><div id="events"></div></fieldset></div>
       </fieldset>
       <div class="card-footer actions"><button data-discard type="button" class="quiet">Discard</button>
         <button id="save-receiver" class="primary">Verify and register</button></div>
@@ -25,7 +25,7 @@
         <div class="card-body stack">
           <p id="receiver-info"></p>
 
-          <p role="status" id="receiver-result"></p>
+          <output id="receiver-result"></output>
           <div class="datum"><h3>Transmitter issuer</h3><code id="transmitter"></code></div>
           <a id="open-discovery" target="_blank" rel="noopener" class="button secondary">Open discovery document</a>
         </div>
@@ -42,7 +42,7 @@
     <form class="card" id="webhook-form" autocomplete="off">
       <div class="card-header"><svg aria-hidden="true"><use href="#i-webhook"/></svg><h2>Authentik webhook</h2><span id="intake-state"></span></div>
       <fieldset class="card-body">
-        <div class="field"><label for="intake">Receive events</label><div><label class="check"><input id="intake" type="checkbox" role="switch">Accept requests</label>
+        <div class="field"><label for="intake">Receive events</label><div><label class="check"><input id="intake" type="checkbox" class="switch">Accept requests</label>
           <p>When paused, requests return HTTP 503.</p></div></div>
         <div class="field"><label for="auth-mode">Authentication</label><div>
           <select id="auth-mode"><option value="bearer">Bearer token</option><option value="hmac">HMAC-SHA256</option></select>
@@ -58,9 +58,9 @@
         <p>Start listening, then send a test notification from Authentik. Any new authenticated request will count.</p>
         <div class="datum"><h3>Last request since start or edit</h3><p id="last-inbound"></p></div>
         <button id="listen">Listen for 60 seconds</button>
-        <p id="arrival" role="status"></p>
+        <output id="arrival"></output>
         <p>The local check tests authentication and event mapping without sending a SET.</p>
-        <button id="test-hook">Run local check</button><p id="webhook-result" role="status"></p>
+        <button id="test-hook">Run local check</button><output id="webhook-result"></output>
       </div>
     </div>
   </div>
@@ -86,7 +86,7 @@
         <div class="datum"><h3>Redirect URI</h3><code id="callback"></code><button id="copy-callback"><svg aria-hidden="true"><use href="#i-copy"/></svg>Copy URI</button></div>
         <p>Register this exact URI and include the groups claim in the ID token.</p>
         <p>Sign in as an administrator to apply changes. If the test fails, current settings stay active.</p>
-        <p role="status" id="oidc-result"></p>
+        <output id="oidc-result"></output>
       </div>
     </div>
   </div>

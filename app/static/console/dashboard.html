@@ -23,7 +23,7 @@ $icons
   <div class="heading">
     <div><h1 id="title">Overview</h1><p id="subtitle">Monitor service health and recent activity.</p></div><div class="heading-actions">
     <button id="setup" hidden><svg aria-hidden="true"><use href="#i-list-check"/></svg><span id="setup-label">Setup guide</span></button>
-    <span id="freshness" role="status">Loading…</span>
+    <output id="freshness">Loading…</output>
     <button id="refresh" class="icon" aria-label="Refresh status" title="Refresh status">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg>
     </button>
@@ -111,11 +111,11 @@ $icons
               </div>
               <div class="field">
                 <label for="allow_username_recovery">Account recovery<small id="source-allow_username_recovery"></small></label>
-                <div><label class="check"><input role="switch" id="allow_username_recovery" type="checkbox" aria-describedby="recovery-hint">Link by username</label>
+                <div><label class="check"><input class="switch" id="allow_username_recovery" type="checkbox" aria-describedby="recovery-hint">Link by username</label>
                 <p id="recovery-hint">Use only after verifying ownership of Apple accounts without an external ID.</p></div>
               </div>
             </fieldset>
-            <div class="card-footer actions"><span id="save-status" role="status"></span>
+            <div class="card-footer actions"><output id="save-status"></output>
               <button id="discard" type="button" class="quiet">Discard</button>
               <button id="save" class="primary" type="submit">Save changes</button>
             </div>
@@ -130,7 +130,7 @@ $icons
   </div>
 </main>
 <dialog id="review" aria-labelledby="review-title">
-  <h2 id="review-title"></h2>
+  <h2 id="review-title">Review changes</h2>
   <ul id="changes"></ul>
   <p id="consequence"></p>
   <div class="actions"><button id="cancel" autofocus>Cancel</button><button id="confirm" class="primary"></button></div>

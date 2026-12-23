@@ -73,11 +73,8 @@ async def _finish_login(request: Request, provider: Provider, sessions: Sessions
     return response
 
 
-def console_router(sessions: Sessions, cfg: Settings) -> APIRouter:
+def _login_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> None:
     landing = cfg.public_url("/admin")
-    router = APIRouter(prefix="/admin", include_in_schema=False)
-
-    router.include_router(connections_router)
 
     @router.get("")
     @limiter.limit("60/minute")
@@ -116,6 +113,8 @@ def console_router(sessions: Sessions, cfg: Settings) -> APIRouter:
                 return sign_in(cfg, exc.status_code)
             raise
 
+
+def _read_routes(router: APIRouter, cfg: Settings) -> None:
     @router.get("/session")
     @limiter.limit("60/minute")
     async def session_info(request: Request) -> dict[str, str]:
@@ -142,6 +141,8 @@ def console_router(sessions: Sessions, cfg: Settings) -> APIRouter:
         except runtime_settings.InvalidStoredSettings:
             raise HTTPException(503, "Settings unavailable") from None
 
+
+def _settings_route(router: APIRouter) -> None:
     @router.patch("/settings")
     @limiter.limit("10/minute")
     async def update_settings(request: Request) -> runtime_settings.Snapshot:
@@ -170,6 +171,10 @@ def console_router(sessions: Sessions, cfg: Settings) -> APIRouter:
         except runtime_settings.InvalidStoredSettings, aiosqlite.Error, OSError:
             raise HTTPException(503, "Settings unavailable") from None
 
+
+def _session_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> None:
+    landing = cfg.public_url("/admin")
+
     @router.post("/logout")
     @limiter.limit("20/minute")
     async def logout(request: Request) -> Response:
@@ -184,4 +189,12 @@ def console_router(sessions: Sessions, cfg: Settings) -> APIRouter:
         session = await require_write(request)
         return RedirectResponse(apple_authorization_url(session.apple_binding), status_code=303)
 
+
+def console_router(sessions: Sessions, cfg: Settings) -> APIRouter:
+    router = APIRouter(prefix="/admin", include_in_schema=False)
+    router.include_router(connections_router)
+    _login_routes(router, sessions, cfg)
+    _read_routes(router, cfg)
+    _settings_route(router)
+    _session_routes(router, sessions, cfg)
     return router

@@ -15,8 +15,10 @@ function guideControls() {
   const changed = unsaved.size || dirty();
   const tips = ["Register a receiver to continue.", "Check that Authentik can reach this URL.",
     "Directory sync is optional.", "Keep the current login or test a change.", "Review service status before leaving setup."];
-  text("step-help", changed ? "Save or discard your changes first." : blocked ? tips[0] :
-    step === 0 ? "Receiver registered." : tips[step]);
+  let tip = tips[step];
+  if (step === 0 && !blocked) tip = "Receiver registered.";
+  if (changed) tip = "Save or discard your changes first.";
+  text("step-help", tip);
   el("continue").disabled = !!(operating || saving || blocked || changed);
   el("previous").disabled = !!(!step || operating || saving || changed);
 }
@@ -48,7 +50,10 @@ function guide(index) {
     else item.removeAttribute("aria-current");
   });
   el("previous").disabled = !step;
-  text("continue", step === 4 ? "Finish" : step === 2 && !snapshot.apple_grant_stored ? "Skip for now" : "Continue");
+  let next = "Continue";
+  if (step === 4) next = "Finish";
+  else if (step === 2 && !snapshot.apple_grant_stored) next = "Skip for now";
+  text("continue", next);
   guideControls();
   if (!el("snapshot").hidden) {
     workspace.focus({preventScroll:true});
@@ -84,55 +89,64 @@ function updateControls() {
   el("token").required = !!connections.receiver.status && !!el("endpoint").value;
   guideControls();
 }
+function renderReceiver(data) {
+  const existing = !!data.status;
+  el("endpoint").value = el("token").value = "";
+  el("endpoint").required = !existing;
+  el("audience").value = data.audience;
+  el("endpoint").placeholder = existing ? "Keep current endpoint" : "https://receiver.example.org/events";
+  text("endpoint-hint", existing ? "Current host · " + data.host + ". Enter a full URL only to replace it." : "HTTPS push URL supplied by the receiver.");
+  text("token-hint", existing ? "Leave blank to keep the token. Enter a new token when replacing the URL." : "Enter the token without the Bearer prefix if required.");
+  el("events").replaceChildren();
+  const names = {"credential-change":"Credential change","session-revoked":"Session revoked",verification:"Verification"};
+  for (const uri of data.supported) {
+    const row = document.createElement("label");
+    row.className = "check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = uri;
+    box.checked = data.events.includes(uri);
+    row.append(box, names[uri.split("/").pop()] || uri);
+    el("events").append(row);
+  }
+  badge(el("receiver-state"), {enabled:"Enabled",paused:"Paused",disabled:"Disabled"}[data.status] || "Not registered",
+    data.status === "enabled" ? "good" : "");
+  text("receiver-info", existing ? "Send a signed verification SET to " + data.host + " without changing the stream." :
+    "Registration sends a signed verification SET. The receiver must return an empty HTTP 202.");
+  text("save-receiver", existing ? "Verify and save" : "Verify and register");
+  el("stream-tools").hidden = el("remove-stream").hidden = !existing;
+  text("toggle-stream", data.status === "enabled" ? "Pause" : "Resume");
+  text("transmitter", el("issuer").textContent);
+  el("open-discovery").href = el("discovery").href;
+}
+
+function renderWebhook(data) {
+  el("auth-mode").value = data.mode === "unsigned" ? "bearer" : data.mode;
+  el("credential").value = "";
+  el("intake").checked = data.enabled;
+  text("hook-url", data.url);
+  text("last-inbound", date(data.received, "Nothing received yet"));
+  let status = "Enabled";
+  if (!data.enabled) status = "Paused";
+  else if (data.mode === "unsigned") status = "Unsigned";
+  for (const id of ["intake-state","hook-state"]) badge(el(id),status,status === "Enabled" ? "good" : "warn");
+  text("hook-help", data.mode.toUpperCase() + " · " + (data.received ? "Last request " + date(data.received) : "No requests since start or edit"));
+}
+
+function renderOIDC(data) {
+  el("provider").value = data.issuer;
+  el("client-id").value = data.client_id;
+  el("client-secret").value = "";
+  el("admins").value = data.admin_group;
+  el("viewers").value = data.viewer_group || "";
+  text("callback", data.callback);
+}
+
 function renderForm(key, data) {
   unsaved.delete(key);
   connections[key] = data;
-  if (key === "receiver") {
-    const existing = !!data.status;
-    el("endpoint").value = el("token").value = "";
-    el("endpoint").required = !existing;
-    el("audience").value = data.audience;
-    el("endpoint").placeholder = existing ? "Keep current endpoint" : "https://receiver.example.org/events";
-    text("endpoint-hint", existing ? "Current host · " + data.host + ". Enter a full URL only to replace it." : "HTTPS push URL supplied by the receiver.");
-    text("token-hint", existing ? "Leave blank to keep the token. Enter a new token when replacing the URL." : "Enter the token without the Bearer prefix if required.");
-    el("events").replaceChildren();
-    const names = {"credential-change":"Credential change","session-revoked":"Session revoked",verification:"Verification"};
-    for (const uri of data.supported) {
-      const row = document.createElement("label");
-      row.className = "check";
-      const box = document.createElement("input");
-      box.type = "checkbox";
-      box.value = uri;
-      box.checked = data.events.includes(uri);
-      row.append(box, names[uri.split("/").pop()] || uri);
-      el("events").append(row);
-    }
-    badge(el("receiver-state"), {enabled:"Enabled",paused:"Paused",disabled:"Disabled"}[data.status] || "Not registered",
-      data.status === "enabled" ? "good" : "");
-    text("receiver-info", existing ? "Send a signed verification SET to " + data.host + " without changing the stream." :
-      "Registration sends a signed verification SET. The receiver must return an empty HTTP 202.");
-    text("save-receiver", existing ? "Verify and save" : "Verify and register");
-    el("stream-tools").hidden = el("remove-stream").hidden = !existing;
-    text("toggle-stream", data.status === "enabled" ? "Pause" : "Resume");
-    text("transmitter", el("issuer").textContent);
-    el("open-discovery").href = el("discovery").href;
-  } else if (key === "webhook") {
-    el("auth-mode").value = data.mode === "unsigned" ? "bearer" : data.mode;
-    el("credential").value = "";
-    el("intake").checked = data.enabled;
-    text("hook-url", data.url);
-    text("last-inbound", date(data.received, "Nothing received yet"));
-    const status = !data.enabled ? "Paused" : data.mode === "unsigned" ? "Unsigned" : "Enabled";
-    for (const id of ["intake-state","hook-state"]) badge(el(id),status,status === "Enabled" ? "good" : "warn");
-    text("hook-help", data.mode.toUpperCase() + " · " + (data.received ? "Last request " + date(data.received) : "No requests since start or edit"));
-  } else {
-    el("provider").value = data.issuer;
-    el("client-id").value = data.client_id;
-    el("client-secret").value = "";
-    el("admins").value = data.admin_group;
-    el("viewers").value = data.viewer_group || "";
-    text("callback", data.callback);
-  }
+  const renderers = {receiver:renderReceiver,webhook:renderWebhook,oidc:renderOIDC};
+  renderers[key](data);
 }
 async function loadConnections(first) {
   if (!admin || expired) return;
@@ -153,6 +167,39 @@ async function loadConnections(first) {
   updateControls();
   if (first && !location.hash && !data.receiver.status && !el("overview").hidden) guide(0);
 }
+async function operationSucceeded(key, payload, endpoint, result, message) {
+  if (expired) return;
+  unsaved.delete(key);
+  if (key === "oidc" && result.url) {
+    el("client-secret").value = "";
+    location.assign(result.url);
+    return;
+  }
+  formFor(key).querySelector('input[type="password"]').value = "";
+  if (payload.action !== "verify" && endpoint !== "probe") {
+    if (!dirty()) invalidateSettings();
+    await loadConnections(false);
+    await refresh();
+  }
+  showResult(key, message);
+  el(key + "-result").scrollIntoView({block:"nearest"});
+}
+
+function operationError(key, status) {
+  const invalid = {
+    receiver:"Check the audience, events, allowed HTTPS host and token.",
+    oidc:"Check the trusted issuer, client settings and distinct group names.",
+    webhook:"Check the mode and credential."
+  };
+  const errors = {
+    409:"Configuration or queue changed. Discard edits and refresh.",
+    422:invalid[key],
+    502:key === "receiver" ? "Receiver did not confirm delivery. Check its URL, token and HTTP response." : "Could not verify the identity provider.",
+    429:"Too many requests. Wait a minute before retrying."
+  };
+  return errors[status] || "Could not confirm the result. Refresh to check.";
+}
+
 async function operate(key, payload, message, endpoint = key) {
   if (operating || expired) return;
   operating = true;
@@ -161,31 +208,9 @@ async function operate(key, payload, message, endpoint = key) {
   updateControls();
   try {
     const result = await request(endpoint, {...payload,revision:connections[key].revision});
-    if (expired) return;
-    if (key === "oidc" && result.url) {
-      unsaved.delete(key);
-      el("client-secret").value = "";
-      location.assign(result.url);
-      return;
-    }
-    unsaved.delete(key);
-    formFor(key).querySelector('input[type="password"]').value = "";
-    if (payload.action !== "verify" && endpoint !== "probe") {
-      if (!dirty()) invalidateSettings();
-      await loadConnections(false);
-      await refresh();
-    }
-    showResult(key, message);
-    el(key + "-result").scrollIntoView({block:"nearest"});
+    await operationSucceeded(key, payload, endpoint, result, message);
   } catch (error) {
-    const errors = {
-      409:"Configuration or queue changed. Discard edits and refresh.",
-      422:key === "receiver" ? "Check the audience, events, allowed HTTPS host and token." :
-        key === "oidc" ? "Check the trusted issuer, client settings and distinct group names." : "Check the mode and credential.",
-      502:key === "receiver" ? "Receiver did not confirm delivery. Check its URL, token and HTTP response." : "Could not verify the identity provider.",
-      429:"Too many requests. Wait a minute before retrying."
-    };
-    showResult(key, errors[error.status] || "Could not confirm the result. Refresh to check.", true);
+    showResult(key, operationError(key, error.status), true);
     el(key + "-result").scrollIntoView({block:"nearest"});
   } finally {
     operating = false;
@@ -215,9 +240,10 @@ function receiverAction(action, values = {}) {
   const risk = pending && ["edit","delete","register"].includes(action);
   const lines = [values.endpoint ? new URL(values.endpoint).hostname : host];
   if (values.events) lines.push(values.events.length + " event types selected");
+  const messages = {delete:"Stream deleted.",pause:"Stream paused."};
   confirmAction(actionName + "?", lines, warnings[action] + (risk ? " This may discard " + pending + " pending deliveries." : ""),
     actionName, () => operate("receiver", {action,...values,pending,confirm:true},
-      action === "delete" ? "Stream deleted." : action === "pause" ? "Stream paused." : "Receiver verified · HTTP 202. Changes saved."));
+      messages[action] || "Receiver verified · HTTP 202. Changes saved."));
 }
 formFor("receiver").onsubmit = event => {
   event.preventDefault();

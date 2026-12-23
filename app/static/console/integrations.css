@@ -59,7 +59,7 @@ SOFTWARE.
 #guide-nav p { margin-left:auto; text-align:right }
 #guide-nav button { min-width:112px }
 .stack,.datum { display:flex; flex-direction:column; align-items:flex-start; gap:12px; min-width:0 }
-.stack p:empty { display:none }
+.stack p:empty,.stack output:empty { display:none }
 .datum { gap:8px; width:100% }
 .datum code { user-select:all; max-width:100% }
 .datum:not(:first-child) { border-top:1px solid var(--line); padding-top:16px }
@@ -68,7 +68,7 @@ SOFTWARE.
 #events label { cursor:pointer }
 #remove-stream { margin-top:12px; width:100% }
 #stream .rail { min-width:0 }
-#snapshot [role=status]:not(:empty) { font-weight:500 }
+#snapshot output:not(:empty) { font-weight:500 }
 @media(max-width:600px) {
   #guide { padding:12px 8px }
   .step-item { font-size:11px }

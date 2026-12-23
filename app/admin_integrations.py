@@ -90,27 +90,30 @@ class Integrations:
             if key == "console.webhook" and deployment_webhook:
                 continue
             try:
-                record = json.loads(decrypt_sensitive_data(ciphertext))
-                if key != record["key"]:
-                    raise ValueError
-                data = record["data"]
-                if key == "console.webhook":
-                    self._restore_webhook(Webhook(**data))
-                elif key == "console.oidc" and self.provider:
-                    self.provider = proposed_provider(
-                        self.provider,
-                        LoginCommand(
-                            revision="restore",
-                            issuer=data["issuer"],
-                            client_id=data["client_id"],
-                            client_secret=data["client_secret"],
-                            **data["grants"],
-                        ),
-                    )
-                else:
-                    raise ValueError
+                self._restore_record(key, ciphertext)
             except Exception:
                 raise RuntimeError("Cannot load encrypted console settings. Check the key and deployment.") from None
+
+    def _restore_record(self, key: str, ciphertext: str) -> None:
+        record = json.loads(decrypt_sensitive_data(ciphertext))
+        if key != record["key"]:
+            raise ValueError
+        data = record["data"]
+        if key == "console.webhook":
+            self._restore_webhook(Webhook(**data))
+        elif key == "console.oidc" and self.provider:
+            self.provider = proposed_provider(
+                self.provider,
+                LoginCommand(
+                    revision="restore",
+                    issuer=data["issuer"],
+                    client_id=data["client_id"],
+                    client_secret=data["client_secret"],
+                    **data["grants"],
+                ),
+            )
+        else:
+            raise ValueError
 
     def _restore_webhook(self, hook: Webhook) -> None:
         if hook.mode not in ("hmac", "bearer") or not hook.credential or type(hook.enabled) is not bool:
