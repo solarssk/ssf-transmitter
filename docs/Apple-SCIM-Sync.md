@@ -53,6 +53,16 @@ user while they are still in scope and still have an email address. Confirm
 that the inactive state reached Apple before removing the user from the group
 or deleting them.
 
+### Source completeness
+
+The service reads every Authentik page before writing to Apple. A failed
+page, inconsistent totals, repeated IDs or an invalid active flag abort the
+read. Manual sync returns HTTP 502. A subsequent sync starts at page one.
+
+Accounts without a usable email or primary key contribute to `skipped`.
+If these are the only accounts, the outcome is `failed`. A genuinely empty
+directory can still return `ok`. Check the source before retrying.
+
 ## OAuth authorization
 
 1. Open `GET /apple-scim/authorize` in a browser (public — no management token).

@@ -35,6 +35,7 @@ from urllib.parse import quote
 import httpx
 
 from app.config import settings
+from app.scim.authentik import SourceDirectory
 from app.scim.coordination import defer_sync, sync_retry_after
 from app.security.http_logging import response_metadata, safe_response_body_text
 from app.security.pii import mask_email
@@ -123,7 +124,7 @@ class SyncResult:
     @property
     def status(self) -> str:
         """Distinguish complete, partial, and unsuccessful sync outcomes."""
-        if not (self.errors or self.conflicts or self.out_of_scope_diffs or self.stopped_reason):
+        if not (self.errors or self.conflicts or self.out_of_scope_diffs or self.skipped or self.stopped_reason):
             return "ok"
         return "partial" if self.created or self.updated or self.unchanged else "failed"
 
@@ -1117,10 +1118,14 @@ def _log_sync_summary(result: SyncResult) -> None:
         )
 
 
-async def sync_users(access_token: str, scim_users: list[dict]) -> SyncResult:
+async def sync_users(access_token: str, scim_users: list[dict] | SourceDirectory) -> SyncResult:
     """Upsert Authentik users into Apple Business Manager."""
+    excluded = 0
+    if isinstance(scim_users, SourceDirectory):
+        excluded = scim_users.skipped
+        scim_users = scim_users.users
     _source_identities(scim_users)
-    result = SyncResult(skipped=len(scim_users))
+    result = SyncResult(skipped=len(scim_users) + excluded)
     retry_after = sync_retry_after()
     if retry_after:
         result.stopped_reason = "rate_limited"

@@ -330,10 +330,10 @@ response includes counts for `created`, `updated`, `unchanged`, `conflicts`,
 
 **Response** `200 OK` — sync returned an outcome; this does not guarantee every account was synchronized.
 The body `status` is `ok` only when there are no errors, conflicts, out-of-scope
-differences, or stop reason. It is `partial` when some operations succeeded or
+differences, skipped accounts or stop reason. It is `partial` when some operations succeeded or
 accounts were already unchanged but problems remain, and `failed` when none
 completed successfully. Inspect the counters as well as `skipped` (accounts
-not attempted), `stopped_reason` (`authorization_failed`, `rate_limited`, or
+not attempted, including missing source email or primary key), `stopped_reason` (`authorization_failed`, `rate_limited`, or
 `null`), and `retry_after_seconds` (remaining directory cooldown, or `null`).
 Apple HTTP 401/403/429 stops the cycle, including during directory reads;
 these upstream statuses are reported in this outcome, not as management-auth
