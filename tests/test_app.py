@@ -438,6 +438,21 @@ def test_openapi_docs_available_when_enabled(monkeypatch):
     assert schema.json()["info"]["version"] == "dev"
 
 
+def test_openapi_documents_stream_selector_errors():
+    paths = app.openapi()["paths"]
+    operations = {
+        "/ssf/streams": ("get", "patch", "delete"),
+        "/ssf/streams/{stream_id}": ("get", "patch", "delete"),
+        "/ssf/status": ("get",),
+        "/ssf/streams/{stream_id}/status": ("get",),
+        "/ssf/streams/{stream_id}/verify": ("post",),
+    }
+    for path, methods in operations.items():
+        for method in methods:
+            responses = paths[path][method]["responses"]
+            assert {"400", "404"} <= responses.keys(), (method, path)
+
+
 def test_local_logout_does_not_queue_with_enabled_stream(client: TestClient, monkeypatch):
     create_stream(client)
 
