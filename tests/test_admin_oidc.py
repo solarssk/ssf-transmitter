@@ -765,3 +765,110 @@ def test_trial_bound_to_original_session(settings_client, provider):
     client.cookies.delete(SESSION_COOKIE)
     assert client.get(CALLBACK, params={"code": "private-code", "state": state}).status_code == 401
     assert len(provider.exchanges) == 1
+
+
+def test_receiver_invalid_configuration_and_token_rotation(settings_client, provider, monkeypatch):
+    client = settings_client
+    headers = _admin_headers(client, provider)
+
+    def send(action, **values):
+        state = client.get(CONNECTIONS).json()["receiver"]
+        return client.patch(RECEIVER, headers=headers, json={"revision": state["revision"], "action": action, **values})
+
+    proposal = {"audience": "apple", "endpoint": "https://receiver.example.org/events"}
+    for change in (
+        {"audience": None},
+        {"audience": " "},
+        {"events": []},
+        {"events": ["unsupported"]},
+        {"token": " invalid"},
+        {"token": "invalid\n"},
+        {"token": "ą"},
+    ):
+        events = client.get(CONNECTIONS).json()["receiver"]["supported"]
+        assert send("register", **(proposal | {"events": events} | change)).status_code == 422
+
+    events = client.get(CONNECTIONS).json()["receiver"]["supported"]
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.routes.streams.push_verification_set", push)
+    assert send("register", **proposal, events=events).status_code == 200
+    assert send("edit", audience="apple", events=events, token="replacement").status_code == 200
+    assert send("verify").status_code == 200
+    assert push.await_args.args[0].endpoint_token == "replacement"
+
+
+@pytest.mark.parametrize("reason", ["mapper", "auth"])
+def test_failed_local_webhook_probe_does_not_leak_details(settings_client, provider, monkeypatch, reason):
+    from fastapi import HTTPException
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    state = client.get(CONNECTIONS).json()["webhook"]
+    if reason == "mapper":
+        monkeypatch.setattr("app.routes.console.map_authentik_event", lambda _: [])
+    else:
+
+        def reject(*args):
+            raise HTTPException(401, "private-probe-error")
+
+        monkeypatch.setattr("app.routes.console.webhook._authenticate_webhook", reject)
+    response = client.patch(HOOK + "-test", headers=headers, json={"revision": state["revision"]})
+    assert response.status_code == 422
+    assert "private-probe-error" not in response.text
+
+
+def test_unavailable_oidc_configuration_and_failed_trial(settings_client, provider):
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    payload = client.get(CONNECTIONS).json()["oidc"]
+    del payload["callback"]
+    state = client.app.state.integrations
+    saved = state.provider
+    state.provider = None
+    assert client.get(CONNECTIONS).status_code == 503
+    assert client.patch(TRIAL, json=payload, headers=headers).status_code == 503
+    state.provider = saved
+    provider.metadata["issuer"] = "https://unexpected.example.test/"
+    response = client.patch(TRIAL, json=payload, headers=headers)
+    assert response.status_code == 502
+    assert not client.app.state.admin_sessions._pending
+    assert client.get(CONNECTIONS).json()["oidc"]["revision"] == payload["revision"]
+
+
+def test_receiver_queue_changes_during_verification(settings_client, provider, monkeypatch):
+    from app import database
+    from app.events import outbox
+    from app.events.mapper import MappedEvent
+    from app.models import SUPPORTED_EVENT_URIS
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    state = client.get(CONNECTIONS).json()["receiver"]
+    proposal = {
+        "revision": state["revision"],
+        "action": "register",
+        "audience": "apple",
+        "endpoint": "https://receiver.example.org/events",
+        "events": sorted(SUPPORTED_EVENT_URIS),
+    }
+    assert client.patch(RECEIVER, headers=headers, json=proposal).status_code == 200
+    state = client.get(CONNECTIONS).json()["receiver"]
+
+    async def concurrent(stream):
+        current = await database.get_first_stream()
+        assert current is not None
+        monkeypatch.setattr(outbox, "sign_set", lambda **kwargs: "synthetic-set")
+        uri = "https://schemas.openid.net/secevent/caep/event-type/session-revoked"
+        await outbox.enqueue_events(
+            [current], [MappedEvent(uri=uri, payload={}, txn="test-transaction")], "user@example.test"
+        )
+        return True
+
+    monkeypatch.setattr("app.routes.streams.push_verification_set", concurrent)
+    reply = client.patch(
+        RECEIVER, headers=headers, json={**proposal, "revision": state["revision"], "action": "edit", "audience": "new"}
+    )
+    assert reply.status_code == 409
+    updated = client.get(CONNECTIONS).json()["receiver"]
+    assert updated["audience"] == "apple"
+    assert updated["pending"] == 1

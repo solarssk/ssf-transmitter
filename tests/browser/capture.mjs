@@ -11,7 +11,7 @@ const file = pathToFileURL(resolve(process.argv[2])).href;
 await mkdir(output,{recursive:true});
 const profile = await mkdtemp(join(tmpdir(),"ssf-browser-"));
 const browser = spawn(process.env.CHROME_BIN || "google-chrome", [
-  "--headless", "--no-first-run", "--no-default-browser-check",
+  "--headless", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
   "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
   "--user-data-dir="+profile, "--window-size=1440,1000", "about:blank"
 ], {stdio:["ignore","ignore","inherit"]});
@@ -20,7 +20,7 @@ let socket, sequence=0;
 const pending = new Map(), errors = [];
 try {
   let port;
-  for(let i=0;i<100;i++){
+  for(let i=0;i<600;i++){
     try {port=(await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];break}
     catch {if(browser.exitCode!==null)throw new Error("Browser exited");await sleep(100)}
   }
