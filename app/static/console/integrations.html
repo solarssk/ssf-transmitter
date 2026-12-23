@@ -24,15 +24,16 @@
       <div class="card"><div class="card-header"><svg aria-hidden="true"><use href="#i-plug"/></svg><h2>Connection</h2></div>
         <div class="card-body stack">
           <p id="receiver-info"></p>
-          <div class="tools" id="stream-tools">
-            <button id="verify">Send test SET</button><button id="toggle-stream">Pause</button>
-          </div>
+
           <p role="status" id="receiver-result"></p>
           <div class="datum"><h3>Transmitter issuer</h3><code id="transmitter"></code></div>
-          <a id="open-discovery" target="_blank" rel="noopener">Open discovery document ↗</a>
+          <a id="open-discovery" target="_blank" rel="noopener" class="button secondary">Open discovery document</a>
+        </div>
+        <div class="card-footer actions" id="stream-tools">
+          <button id="toggle-stream">Pause</button><button id="verify">Send test SET</button>
         </div>
       </div>
-      <button class="quiet error" id="remove-stream">Delete stream</button>
+      <button class="danger" id="remove-stream">Delete stream</button>
     </div>
   </div>
 </section>

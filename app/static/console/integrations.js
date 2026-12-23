@@ -18,7 +18,7 @@ function guideControls() {
   text("step-help", changed ? "Save or discard your changes first." : blocked ? tips[0] :
     step === 0 ? "Receiver registered." : tips[step]);
   el("continue").disabled = !!(operating || saving || blocked || changed);
-  el("previous").disabled = !!(operating || saving || changed);
+  el("previous").disabled = !!(!step || operating || saving || changed);
 }
 function guide(index) {
   step = index;
@@ -33,13 +33,21 @@ function guide(index) {
   }
   selectTab(pages[step]);
   text("title", ["Connect a receiver", "Receive events", "Sync users", "Check sign-in", "Review setup"][step]);
+  text("subtitle", [
+    "Enter the receiver details and verify delivery.",
+    "Configure authentication and check event intake.",
+    "Choose whether to synchronize accounts with Apple.",
+    "Check the identity provider and access groups.",
+    "Confirm service status before finishing."
+  ][step]);
   const items = document.querySelectorAll(".step-item");
   items.forEach((item, i) => {
     item.classList.toggle("active", i === step);
+    item.classList.toggle("done", i < step);
     if (i === step) item.setAttribute("aria-current", "step");
     else item.removeAttribute("aria-current");
   });
-  el("previous").hidden = !step;
+  el("previous").disabled = !step;
   text("continue", step === 4 ? "Finish" : step === 2 && !snapshot.apple_grant_stored ? "Skip for now" : "Continue");
   guideControls();
   if (!el("snapshot").hidden) {

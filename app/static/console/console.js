@@ -39,6 +39,14 @@ function selectTab(name) {
     el(tab.getAttribute("aria-controls")).hidden = !selected;
   }
   text("title", active.textContent.trim());
+  text("subtitle", {
+    overview:"Monitor service health and recent activity.",
+    stream:"Manage the destination and events delivered to your receiver.",
+    hook:"Configure event intake and check the Authentik connection.",
+    deliveries:"Monitor delivery attempts and queued events.",
+    directory:"Manage Apple directory synchronization.",
+    access:"Manage console authentication and access groups."
+  }[active.getAttribute("aria-controls")]);
   if (!el("directory").hidden && admin && !settings && !expired && snapshot) loadSettings();
 }
 for (const [index, tab] of tabs.entries()) {
@@ -153,7 +161,7 @@ function showData(data) {
   const enabled = data.stream === "enabled";
   const states = {enabled:"Enabled", paused:"Paused", disabled:"Disabled", null:"Not registered"};
   badge(el("state"), states[data.stream], enabled ? "good" : "warn");
-  text("stream-help", !data.stream ? "Register your receiver using the discovery document." :
+  text("stream-help", !data.stream ? "Connect a receiver to deliver security events." :
     enabled ? "Last receipt · " + date(data.last_accepted_at, "None yet") :
     data.stream === "paused" ? "Pending deliveries are on hold." : "Event delivery is disabled.");
   const used = data.pending + data.blocked;
@@ -186,6 +194,7 @@ function showData(data) {
     !stored ? "Check the user scope first. SSF starts a sync after authorization." :
     run?.reason === "authorization_failed" ? "Apple rejected the last sync. Check authorization." : "";
   text("connection-help", help);
+  el("apple-actions").hidden = !el("apple");
   el("connection-help").hidden = !help;
   if (el("authorize")) {
     text("authorize", stored ? "Reauthorize Apple SCIM" : "Authorize Apple SCIM");
