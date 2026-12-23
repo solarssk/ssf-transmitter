@@ -304,3 +304,22 @@ def test_management_token_not_in_logs(client: TestClient, caplog):
 
     assert VALID_TOKEN not in caplog.text
     assert "wrong_token_that_is_long_enough_1234" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("header", "status"),
+    [("bearer " + VALID_TOKEN, 401), ("Bearer ", 403), ("Bearer  " + VALID_TOKEN, 403)],
+)
+def test_management_bearer_preserves_exact_header_matching(client, header, status):
+    response = client.get("/ssf/status", headers={"Authorization": header})
+    assert response.status_code == status
+
+
+def test_management_scheme_only_applies_to_protected_endpoints():
+    schema = app.openapi()
+    scheme = schema["components"]["securitySchemes"]["ManagementBearer"]
+    assert scheme["type"] == "http"
+    assert scheme["scheme"] == "bearer"
+    for path in ("/ssf/status", "/ssf/streams", "/apple-scim/status"):
+        assert schema["paths"][path]["get"]["security"] == [{"ManagementBearer": []}]
+    assert not schema["paths"]["/jwks.json"]["get"].get("security")

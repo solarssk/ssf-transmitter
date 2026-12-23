@@ -112,3 +112,55 @@ async def test_scheduled_sync_loop_runs_after_interval(monkeypatch):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("exit_error", [RuntimeError, asyncio.CancelledError])
+async def test_lifespan_drains_both_workers_on_early_exit(_apple_scim_enabled, monkeypatch, exit_error):
+    stopped = set()
+
+    async def deliver(stop):
+        await stop.wait()
+        stopped.add("outbox")
+
+    async def sync():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.add("scim")
+
+    monkeypatch.setattr(main, "delivery_loop", deliver)
+    monkeypatch.setattr(main, "_apple_scim_sync_loop", sync)
+    with pytest.raises(exit_error):
+        async with main.lifespan(main.app):
+            await asyncio.sleep(0)
+            raise exit_error
+    assert stopped == {"outbox", "scim"}
+
+
+@pytest.mark.anyio
+async def test_lifespan_accepts_finished_scim_task(_apple_scim_enabled, monkeypatch, caplog):
+    finished = asyncio.Event()
+
+    async def finish():
+        finished.set()
+
+    monkeypatch.setattr(main, "_apple_scim_sync_loop", finish)
+    async with main.lifespan(main.app):
+        await asyncio.wait_for(finished.wait(), timeout=1)
+    assert "unexpected error" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_scheduled_sync_skips_apple_after_incomplete_directory(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.scim import apple, authentik, token
+
+    reconcile = AsyncMock()
+    monkeypatch.setattr(token, "get_valid_access_token", AsyncMock(return_value="test-access"))
+    monkeypatch.setattr(authentik, "get_users", AsyncMock(return_value=None))
+    monkeypatch.setattr(apple, "sync_users", reconcile)
+
+    await main._run_scheduled_apple_scim_sync()
+    reconcile.assert_not_awaited()

@@ -19,7 +19,9 @@ import threading
 import time
 from collections import defaultdict, deque
 
-from fastapi import Header, HTTPException, Request
+from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from starlette.requests import HTTPConnection
 
 from app.config import settings
 from app.rate_limit import limiter
@@ -31,22 +33,19 @@ _MANAGEMENT_AUTH_FAILURE_WINDOW_SECONDS = 60.0
 _management_auth_failures: dict[str, deque[float]] = defaultdict(
     lambda: deque(maxlen=_MANAGEMENT_AUTH_FAILURE_LIMIT + 1)
 )
-# Guards _management_auth_failures: a plain threading.Lock (not asyncio.Lock)
-# because require_management_auth being `async def` keeps this on the single
-# event-loop thread in production, but the lock also makes this function
-# safe to call from any real OS thread — defense in depth, not a substitute
-# for staying async (see the comment on require_management_auth below).
+# The dependency runs on the event loop. Direct callers on other threads
+# still need one critical section for pruning and recording an attempt.
 _management_auth_failures_lock = threading.Lock()
 
 
-def _client_key(request: Request) -> str:
+def _client_key(request: HTTPConnection) -> str:
     """Return a rate-limit key for management auth failures."""
     if request.client and request.client.host:
         return request.client.host
     return "unknown-client"
 
 
-def _record_management_auth_failure(request: Request) -> None:
+def _record_management_auth_failure(request: HTTPConnection) -> None:
     """Rate-limit failed management auth attempts before endpoint handlers run."""
     if not limiter.enabled:
         return
@@ -67,39 +66,30 @@ def _record_management_auth_failure(request: Request) -> None:
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
 
-async def require_management_auth(
-    request: Request,
-    authorization: str | None = Header(default=None),
-) -> None:
-    """FastAPI dependency: validate Bearer token using constant-time comparison.
+class _ManagementBearer(HTTPBearer):
+    """Keep extraction and failure accounting on the FastAPI event loop."""
 
-    Returns None on success.
-    Raises 401 when Authorization header is absent or malformed.
-    Raises 403 when the token is present but incorrect.
+    async def __call__(self, request: HTTPConnection) -> HTTPAuthorizationCredentials:
+        credentials = await super().__call__(request)
+        # Preserve the exact wire value. HTTPBearer normalizes scheme casing
+        # and whitespace when parsing the header.
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            _record_management_auth_failure(request)
+            logger.warning("Management API request rejected: missing or malformed Authorization header")
+            raise HTTPException(
+                status_code=401,
+                detail="Authorization required",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        token = header.removeprefix("Bearer ")
+        if credentials is None or not hmac.compare_digest(
+            token.encode("utf-8"), settings.ssf_management_token.encode("utf-8")
+        ):
+            _record_management_auth_failure(request)
+            logger.warning("Management API request rejected: invalid token")
+            raise HTTPException(status_code=403, detail="Forbidden")
+        return credentials
 
-    Deliberately `async def` despite having no internal `await`: FastAPI
-    dispatches a plain sync dependency to a worker thread via
-    `run_in_threadpool`, so concurrent failed-auth requests from the same
-    client would run this function — and mutate the shared
-    `_management_auth_failures` state — on different OS threads at once.
-    Staying `async def` keeps every invocation on the single event-loop
-    thread instead, which is the real fix; the lock in
-    `_record_management_auth_failure` is defense in depth on top of that,
-    not a substitute for it. Do not "clean up" this async keyword.
-    """
-    if not authorization or not authorization.startswith("Bearer "):
-        _record_management_auth_failure(request)
-        logger.warning("Management API request rejected: missing or malformed Authorization header")
-        raise HTTPException(
-            status_code=401,
-            detail="Authorization required",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    token = authorization.removeprefix("Bearer ")
-    if not hmac.compare_digest(
-        token.encode("utf-8"),
-        settings.ssf_management_token.encode("utf-8"),
-    ):
-        _record_management_auth_failure(request)
-        logger.warning("Management API request rejected: invalid token")
-        raise HTTPException(status_code=403, detail="Forbidden")
+
+require_management_auth = _ManagementBearer(scheme_name="ManagementBearer", auto_error=False)
