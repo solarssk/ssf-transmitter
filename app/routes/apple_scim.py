@@ -100,7 +100,13 @@ def _require_scim_configured() -> None:
 @router.get(
     "/authorize",
     summary="Start Apple OAuth to authorize SCIM sync",
-    responses={503: {"description": "Apple SCIM sync is not configured"}},
+    status_code=307,
+    response_class=RedirectResponse,
+    responses={
+        303: {"description": "Continue in the enabled OIDC console"},
+        307: {"description": "Redirect to Apple when the console is disabled"},
+        503: {"description": "Apple SCIM sync is not configured"},
+    },
 )
 async def authorize(request: Request) -> RedirectResponse:
     """Redirect the admin to Apple's login page to authorize SCIM access.
@@ -150,6 +156,8 @@ def _check_callback_session(request: Request) -> None:
             "description": "Missing 'code' or 'state' parameter, invalid/expired state "
             "(CSRF check failed), or Apple returned an OAuth error via ?error="
         },
+        401: {"description": "The enabled console requires a signed-in session"},
+        403: {"description": "The callback does not belong to this administrator session"},
         409: {"description": "Another Apple SCIM sync or authorization is in progress"},
         502: {
             "description": "Network error, or Apple rejected the authorization code "

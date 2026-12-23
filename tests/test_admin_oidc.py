@@ -279,6 +279,10 @@ def test_role_removal_and_viewer_enforcement(browser, provider):
 
 
 def test_apple_handoff_requires_initiating_session_and_valid_csrf(browser, provider, monkeypatch):
+    paths = browser.app.openapi()["paths"]
+    assert {"401", "403"} <= paths["/apple-scim/callback"]["get"]["responses"].keys()
+    assert {"303", "307"} <= paths["/apple-scim/authorize"]["get"]["responses"].keys()
+    assert not any(path.startswith("/admin") for path in paths)
     exchange = AsyncMock(return_value=(3600, True))
     monkeypatch.setattr(apple_scim, "_exchange_authorization_code", exchange)
     monkeypatch.setattr(apple_scim, "_background_sync", AsyncMock())
