@@ -114,10 +114,7 @@ try {
       const result=await call("Page.captureScreenshot",{format:"jpeg",quality:86,captureBeyondViewport:true,clip:{x:0,y:0,width:1440,height:Math.ceil(size.height),scale:1}});
       const name=kind+"-"+theme;
       await writeFile(join(output,name+".jpg"),Buffer.from(result.data,"base64"));
-      if(process.env.SCREENSHOT_LOGS==="true") {
-        const chunks=result.data.match(/.{1,4096}/g);
-        for(let i=0;i<chunks.length;i++)console.log("SSF_SCREEN "+name+" "+i+" "+chunks[i]);
-      }
+
     }
   }
 } finally {

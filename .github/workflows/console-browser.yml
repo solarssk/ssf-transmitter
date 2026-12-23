@@ -29,7 +29,6 @@ jobs:
       - name: Render and exercise console in Chrome
         env:
           PYTHONPATH: .
-          SCREENSHOT_LOGS: ${{ github.head_ref == 'chore/admin-console-overview' }}
         run: |
           mkdir -p /tmp/console-browser
           python tests/browser/render.py /tmp/console-browser/screens.json
