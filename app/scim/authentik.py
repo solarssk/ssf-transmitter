@@ -89,6 +89,15 @@ def _log_page_error(resp: httpx.Response, group_id: str) -> None:
         logger.error("Authentik API error response=%s", response_metadata(resp))
 
 
+def _validate_user(row: object) -> None:
+    if not isinstance(row, dict) or not isinstance(row.get("is_active"), bool):
+        raise ValueError
+    if any(row.get(k) is not None and not isinstance(row[k], str) for k in ("name", "email")):
+        raise ValueError
+    if row.get("pk") is not None and type(row["pk"]) is not int:
+        raise ValueError
+
+
 def _read_page(data: object, page: int) -> tuple[list[dict], int, int]:
     if not isinstance(data, dict):
         raise ValueError
@@ -103,53 +112,60 @@ def _read_page(data: object, page: int) -> tuple[list[dict], int, int]:
         raise ValueError
     if count < 0 or pages > max(1, count) or (not rows and count):
         raise ValueError
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("is_active"), bool):
-            raise ValueError
-        if any(row.get(k) is not None and not isinstance(row[k], str) for k in ("name", "email")):
-            raise ValueError
-        if row.get("pk") is not None and type(row["pk"]) is not int:
-            raise ValueError
     return rows, count, pages
+
+
+async def _fetch_page(
+    client: httpx.AsyncClient, base_url: str, headers: dict, group_id: str, page: int
+) -> tuple[list[dict], int, int] | None:
+    # Only the page number changes. Keep the configured origin and filters.
+    url = base_url if page == 1 else f"{base_url}&page={page}"
+    resp = await client.get(url, headers=headers)
+    if resp.status_code != 200:
+        _log_page_error(resp, group_id)
+        return None
+    try:
+        data = resp.json()
+    except ValueError, RecursionError:
+        logger.error("Authentik API returned non-JSON response=%s", response_metadata(resp))
+        return None
+    return _read_page(data, page)
+
+
+def _append_users(rows: list[dict], users: list[dict], seen: set[int]) -> None:
+    for row in rows:
+        _validate_user(row)
+        if pk := row.get("pk"):
+            if pk in seen:
+                raise ValueError
+            seen.add(pk)
+        users.append(row)
 
 
 async def _fetch_all_users(base_url: str, headers: dict, group_id: str) -> list[dict] | None:
     """Finish the entire source read before allowing reconciliation."""
-    all_users: list[dict] = []
+    users: list[dict] = []
     seen: set[int] = set()
-    expected: tuple[int, int] | None = None
     page = 1
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            while True:
-                # Authentik returns page numbers. Keep the configured origin and filters.
-                url = base_url if page == 1 else f"{base_url}&page={page}"
-                resp = await client.get(url, headers=headers)
-                if resp.status_code != 200:
-                    _log_page_error(resp, group_id)
-                    return None
-                try:
-                    data = resp.json()
-                except Exception:
-                    logger.error("Authentik API returned non-JSON response=%s", response_metadata(resp))
-                    return None
-                rows, count, pages = _read_page(data, page)
-                if expected is not None and expected != (count, pages):
+            first = await _fetch_page(client, base_url, headers, group_id, page)
+            if first is None:
+                return None
+            rows, count, pages = first
+            _append_users(rows, users, seen)
+            for page in range(2, pages + 1):
+                if len(users) >= count:
                     raise ValueError
-                expected = count, pages
-                for row in rows:
-                    if pk := row.get("pk"):
-                        if pk in seen:
-                            raise ValueError
-                        seen.add(pk)
-                all_users.extend(rows)
-                if page == pages:
-                    if len(all_users) != count:
-                        raise ValueError
-                    return all_users
-                if len(all_users) >= count:
+                result = await _fetch_page(client, base_url, headers, group_id, page)
+                if result is None:
+                    return None
+                if result[1:] != (count, pages):
                     raise ValueError
-                page += 1
+                _append_users(result[0], users, seen)
+            if len(users) != count:
+                raise ValueError
+            return users
     except ValueError:
         logger.error("Authentik users listing incomplete or invalid on page %d", page)
         return None

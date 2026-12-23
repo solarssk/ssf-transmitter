@@ -3,7 +3,7 @@
 All endpoints are served under `SSF_BASE_URL` (e.g. `https://idp.example.com/shared-signals`).
 The service is typically deployed behind a reverse proxy that handles TLS.
 
-All management endpoints require `Authorization: Bearer <SSF_MANAGEMENT_TOKEN>`.
+All management endpoints require `Authorization: Bearer <SSF_MANAGEMENT_TOKEN>`. When explicitly enabled, OpenAPI describes these endpoints with the `ManagementBearer` HTTP security scheme. Discovery and webhook routes do not use that scheme.
 
 Unknown paths return `404` with a JSON or HTML body that points to `/.well-known/ssf-configuration` (content negotiation via `Accept`).
 
