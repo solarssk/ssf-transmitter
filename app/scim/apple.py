@@ -29,7 +29,7 @@ import math
 import time
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
-from typing import Any, TypeGuard
+from typing import Any, Literal, TypeGuard
 from urllib.parse import quote
 
 import httpx
@@ -123,7 +123,7 @@ class SyncResult:
     retry_after_seconds: int | None = None
 
     @property
-    def status(self) -> str:
+    def status(self) -> Literal["ok", "partial", "failed"]:
         """Distinguish complete, partial, and unsuccessful sync outcomes."""
         if not (self.errors or self.conflicts or self.out_of_scope_diffs or self.skipped or self.stopped_reason):
             return "ok"

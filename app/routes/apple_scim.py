@@ -32,6 +32,7 @@ from fastapi.responses import RedirectResponse
 
 from app.auth import require_management_auth
 from app.config import settings
+from app.history import track_sync
 from app.runtime_settings import InvalidStoredSettings, directory_sync
 from app.scim.apple import AppleUserListError, sync_users
 from app.scim.authentik import get_users
@@ -256,14 +257,16 @@ async def _exchange_authorization_code_locked(code: str) -> tuple[int, bool]:
 async def _background_sync() -> None:
     """Run the post-authorization sync using the latest stored token."""
     try:
-        async with directory_sync(wait=True):
+        async with track_sync("authorization") as run, directory_sync(wait=True):
             access_token = await get_valid_access_token()
             if not access_token:
                 logger.warning("Apple SCIM: initial sync skipped — no valid token")
                 return
+            run.stage = "source_directory"
             users = await get_users()
             if users is not None:
-                await sync_users(access_token, users)
+                run.stage = "reconciliation"
+                run.result = await sync_users(access_token, users)
     except InvalidStoredSettings:
         logger.warning("Apple SCIM: initial sync skipped due to invalid or unavailable settings")
     except AppleUserListError:
@@ -325,7 +328,7 @@ async def sync() -> dict:
     _require_scim_configured()
 
     try:
-        async with directory_sync() as options:
+        async with track_sync("manual") as run, directory_sync() as options:
             access_token = await get_valid_access_token()
             if not access_token:
                 raise HTTPException(
@@ -333,11 +336,14 @@ async def sync() -> dict:
                     detail="No valid Apple access token. Visit /apple-scim/authorize to connect.",
                 )
 
+            run.stage = "source_directory"
             users = await get_users()
             if users is None:
                 raise HTTPException(status_code=502, detail="Could not fetch users from Authentik")
 
+            run.stage = "reconciliation"
             result = await sync_users(access_token, users)
+            run.result = result
     except InvalidStoredSettings:
         raise HTTPException(status_code=503, detail="Invalid or unavailable SCIM settings") from None
     except AppleScimBusy as exc:

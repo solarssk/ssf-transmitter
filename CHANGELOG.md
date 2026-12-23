@@ -9,6 +9,9 @@ Versioning: [Semantic Versioning](https://semver.org/)
 
 ## [Unreleased]
 
+### Added
+- Keep the latest 500 SCIM runs and 500 queued SET outcomes separately in SQLite. Store timestamps, counters and fixed categories without account details or payloads.
+
 ### Security
 - Encrypt Apple SCIM grants in SQLite. Startup migrates existing credentials automatically. Back up the database and preserve the current key source. See [key management](docs/Key-Management.md#apple-scim-credentials) before rollback.
 
