@@ -56,7 +56,7 @@
 
 Standalone service that sits next to Authentik and forwards user security events (account disablement, password change) to receivers implementing the [OpenID Shared Signals Framework](https://openid.net/specs/openid-sharedsignals-framework-1_0.html). One container supports one active SSF stream; a second registration returns HTTP 409. Use PATCH to update the existing stream. Multi-stream support (fan-out to multiple receivers) is planned for v1.1. Primary receiver: Apple Business Manager CAEP.
 
-Events are signed as RS256 JWTs (Security Event Tokens) and pushed over HTTPS. An [optional OIDC console](docs/Admin-OIDC.md) supports Authentik group access and Apple authorization. It is off by default.
+Events are signed as RS256 JWTs (Security Event Tokens) and pushed over HTTPS. An [optional beta console](docs/Admin-OIDC.md) supports Authentik OIDC group access, guided setup and management of streams, webhooks, directory sync and sign-in. It is off by default.
 
 ## How it works
 
@@ -134,7 +134,7 @@ Replace `idp.example.com` with your IdP hostname and `/shared-signals` with your
 ## Security at a glance
 
 - SSRF protection on receiver URLs: HTTPS-only, private-IP blocklist, DNS re-resolved before every push (catches rebinding)
-- Receiver tokens and queued signed SETs encrypted at rest (Fernet); management and webhook tokens live in environment variables only, never written to disk or logged
+- Receiver tokens, queued signed SETs, Apple grants and console credential overrides are encrypted at rest (Fernet). The management token stays in deployment configuration; credentials are never logged.
 - Constant-time comparison on every bearer-token check; per-route rate limiting
 - Email addresses pseudonymised in logs by default (`SSF_LOG_PII=false`)
 - Queued SETs contain personal data until delivered or discarded; see [docs/security/DATA-PROTECTION.md](docs/security/DATA-PROTECTION.md)

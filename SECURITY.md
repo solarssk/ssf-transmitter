@@ -83,8 +83,9 @@ Limit reverse proxy access and redact query strings.
 | Queued signed SETs (including subject email) | SQLite (`/app/data/ssf.db`) until delivered or discarded | Encrypted at rest with the same Fernet key; status endpoint exposes counts only |
 | Apple SCIM OAuth access and refresh tokens | SQLite | Single Fernet-encrypted grant using the receiver encryption key source |
 | Management token | Environment variable only | Never written to disk or logged |
-| Webhook bearer token (`SSF_WEBHOOK_TOKEN`) | Environment variable only | Never written to disk or logged |
-| Webhook HMAC secret (`SSF_WEBHOOK_SECRET`) | Environment variable only | Never written to disk or logged (legacy mode only) |
+| Webhook bearer token (`SSF_WEBHOOK_TOKEN`) | Deployment environment or encrypted console override in SQLite | Never logged or returned to the browser |
+| Webhook HMAC secret (`SSF_WEBHOOK_SECRET`) | Deployment environment or encrypted console override in SQLite | Never logged or returned to the browser (legacy mode only) |
+| Console OIDC client secret | Deployment environment or encrypted console override in SQLite | Never logged or returned to the browser |
 | User email addresses | Logs (pseudonymous by default) | Replaced by `[pii:<sha256[:8]>]` when `SSF_LOG_PII=false` |
 | PII pseudonymisation key (`SSF_PII_PEPPER`) | Environment variable only | Never written to disk or logged; falls back to `SSF_MANAGEMENT_TOKEN` if unset (startup warning issued) |
 

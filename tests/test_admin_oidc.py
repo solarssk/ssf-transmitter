@@ -570,6 +570,29 @@ def test_connections_require_admin_session_and_csrf(settings_client, provider):
         assert client.patch(url, content=b"{}", headers=headers).status_code == 415
 
 
+def test_connection_write_rechecks_session_after_body(settings_client, provider, monkeypatch):
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    state = client.get(CONNECTIONS).json()["webhook"]
+    cookie = client.cookies.get(SESSION_COOKIE)
+    sessions = client.app.state.admin_sessions
+    original = Request.stream
+
+    async def interrupted_body(request):
+        async for part in original(request):
+            if part and request.url.path.endswith("/admin/webhook"):
+                sessions.logout(Response(), cookie, "")
+            yield part
+
+    monkeypatch.setattr(Request, "stream", interrupted_body)
+    payload = {"revision": state["revision"], "mode": state["mode"], "enabled": False}
+    assert client.patch(HOOK, json=payload, headers=headers).status_code == 401
+    assert client.app.state.integrations.webhook.enabled
+
+
 def test_receiver_lifecycle_and_verification(settings_client, provider, monkeypatch, caplog):
     client = settings_client
     headers = _admin_headers(client, provider)

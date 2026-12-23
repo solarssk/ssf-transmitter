@@ -24,7 +24,7 @@ A **single-container FastAPI service** that:
 
 Optional: Apple SCIM directory sync (Authentik → ABM).
 
-There is **no admin UI**. Configuration is environment variables only. One active stream at a time (stored in SQLite).
+The optional, default-off **beta console** uses Authentik OIDC and separate administrator/viewer sessions. Administrators can manage the active stream, webhook, directory sync and console sign-in. Deployment settings bootstrap the console, and supported saved settings can override them (see [operator guide](docs/Admin-OIDC.md)). One active stream at a time (stored in SQLite).
 
 ---
 
@@ -36,7 +36,7 @@ There is **no admin UI**. Configuration is environment variables only. One activ
 | Framework | FastAPI + Uvicorn |
 | DB | SQLite via `aiosqlite` |
 | Crypto | `cryptography` (RS256 JWT, Fernet token encryption) |
-| Auth | Bearer tokens (`SSF_MANAGEMENT_TOKEN`, `SSF_WEBHOOK_TOKEN`) |
+| Auth | Bearer tokens for machine endpoints; OIDC, server-side sessions and CSRF for browser actions |
 | Rate limits | `slowapi` |
 | Lint / test | `ruff`, `pytest` |
 | CI | GitHub Actions: lint, test, deptry, pip-audit, Docker build, Trivy |
@@ -50,12 +50,18 @@ app/
   main.py              # FastAPI app, middleware, Apple SCIM background loop
   config.py            # Settings from env; startup validation
   auth.py              # Management Bearer auth + failed-auth rate limit
+  admin_oidc.py        # Provider discovery and signed ID token validation
+  admin_sessions.py    # Login challenges, role grants, sessions, CSRF
+  admin_integrations.py # Encrypted webhook and OIDC overrides
+  admin_ui.py          # Console rendering
+  runtime_settings.py  # Directory sync options and audit records
   crypto.py            # RS256 keys, Fernet encrypt/decrypt receiver tokens
   database.py          # SQLite streams, SCIM tokens + encrypted SET outbox
   models.py            # Pydantic request/response models
   startup.py           # Preflight checks (✅/⚠️/❌)
   rate_limit.py        # slowapi limiter instance
-  routes/              # HTTP routers (streams, webhook, wellknown, apple_scim, …)
+  routes/              # HTTP routers (streams, webhook, wellknown, apple_scim, admin, console, …)
+  static/              # Console CSS, JavaScript and icons
   events/              # mapper.py (Authentik→SET), pusher.py (outbound HTTPS)
   security/            # url_validation (SSRF), pii, http_logging
   scim/                # Apple + Authentik SCIM clients
@@ -94,6 +100,7 @@ These are product/security requirements, not style preferences.
 8. **`SSF_MANAGEMENT_TOKEN` ≠ `SSF_WEBHOOK_TOKEN`**: different trust boundaries.
 9. **Middleware order** in `app/main.py` is LIFO; `RequestIDMiddleware` must wrap `SlowAPIMiddleware` so 429 responses get `X-Request-ID`.
 10. **OpenAPI** (`/docs`) is off unless `SSF_ENABLE_OPENAPI=true`.
+11. **Console isolation**: the default-off browser console never authenticates bearer-protected machine endpoints. All console writes require an active session, CSRF and the appropriate role. Stored webhook and OIDC overrides are encrypted, never returned as credentials. Preserve session-bound Apple and OIDC callbacks.
 
 When changing auth, tokens, streams, or outbound HTTP, add or extend tests in `tests/test_*_security.py` or adjacent modules.
 

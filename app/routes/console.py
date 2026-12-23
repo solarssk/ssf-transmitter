@@ -29,12 +29,14 @@ _revision_key = secrets.token_bytes(32)
 async def _command[T: ConsoleCommand](request: Request, model: type[T]) -> tuple[Session, T]:
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
         raise HTTPException(415, "Expected JSON")
-    session = await require_write(request)
+    await require_write(request)
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > 16384:
             raise HTTPException(413, "Request too large")
         body.extend(chunk)
+    # The session may have been revoked while the request body was being received.
+    session = await require_write(request)
     try:
         return session, model.model_validate_json(body)
     except ValueError:

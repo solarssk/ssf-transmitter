@@ -1,7 +1,8 @@
 # Console sign-in with Authentik
 
-The console is optional. Leave `SSF_ADMIN_ENABLED` unset or false to keep the
+The console is optional and currently in beta. Leave `SSF_ADMIN_ENABLED` unset or false to keep the
 admin routes unregistered and the existing Apple authorization flow unchanged.
+Use a separate test deployment and dedicated receiver or Apple test account before enabling write actions against an existing integration.
 Both roles can check service health and recent operations. Administrators can
 manage the SSF receiver, webhook, directory sync and console sign-in.
 The service never returns stored secrets to the browser.
