@@ -1,0 +1,84 @@
+# Console sign-in with Authentik
+
+The console is optional. Leave `SSF_ADMIN_ENABLED` unset or false to keep the
+admin routes unregistered and the existing Apple authorization flow unchanged.
+The initial page shows the current role, Apple connection action when configured,
+and sign-out. It does not expose a settings editor yet.
+
+## Configure Authentik
+
+1. Create a dedicated application and a confidential [OAuth2/OIDC provider](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/).
+   Use a per-provider issuer and an RSA signing certificate for RS256. Keep
+   this client separate from the Apple connection and SSF transmitter.
+2. Register exactly **`<SSF_BASE_URL>/admin/oidc/callback`** with strict matching.
+   For a service at `https://idp.example.com/shared-signals`, use
+   `https://idp.example.com/shared-signals/admin/oidc/callback`. Keep Apple's
+   existing callback at `https://idp.example.com/shared-signals/apple-scim/callback`.
+3. Configure the `openid` and `profile` scope mappings so the signed ID token
+   includes `groups` as a list of group names. Enable inclusion of the mapped
+   claims in the ID token. Restrict application access to the intended groups.
+   The service does not fetch groups from UserInfo or the directory API.
+4. Copy the issuer exactly, including its trailing slash if present. From the
+   container, check HTTPS connectivity to the issuer's
+   `.well-known/openid-configuration`, token endpoint and JWKS endpoint.
+   Discovery must report the same issuer. All three advertised endpoints,
+   including browser authorization, must use the issuer's HTTPS origin.
+   Avoid redirects, URL queries and interactive proxy challenges on those endpoints.
+
+## Configure the service
+
+Set these deployment variables and restart the single worker. Store the client
+secret using your deployment's secret management. Never put it in a browser,
+a committed environment file or a log.
+
+| Variable | Example or requirement |
+|---|---|
+| `SSF_ADMIN_ENABLED` | `true` |
+| `SSF_ADMIN_OIDC_ISSUER` | `https://idp.example.com/application/o/ssf-console/` |
+| `SSF_ADMIN_OIDC_CLIENT_ID` | Client ID from the dedicated provider |
+| `SSF_ADMIN_OIDC_CLIENT_SECRET` | Client secret from the dedicated provider |
+| `SSF_ADMIN_OIDC_ADMIN_GROUP` | `ssf administrators` |
+| `SSF_ADMIN_OIDC_VIEWER_GROUP` | Optional distinct name such as `ssf viewers`. Omit to disable viewer access. |
+
+Changing these values requires a restart. Leave `SSF_ISSUER`, the webhook and
+management credentials, Apple client settings and existing encryption keys alone.
+Use the external HTTPS base URL including any proxy prefix. Forward both
+`/admin` and its subpaths, plus the Apple callback. Preserve query parameters
+in transit and omit them from proxy access logs. The application strips queries
+from Uvicorn access logs. Serve the console on a trusted host without unrelated
+applications that could read same-origin content.
+
+## Verify the connection
+
+Open `<SSF_BASE_URL>/admin`. The browser follows a code flow with PKCE S256.
+The confidential client uses HTTP Basic at the token endpoint. The server
+checks the configured issuer, signature, expiration, issue time, single client
+audience, nonce and any authorized-party claim. A missing or malformed group
+list denies access. Names match exactly and the administrator group wins
+if both are present. There is no password or bearer-token fallback.
+
+- Sign in as a viewer. The page should offer sign-out only.
+- Sign in as an administrator. With Apple SCIM configured, the page also
+  offers **Authorize Apple SCIM**. Only proceed when ready to authorize
+  the connection and start a sync. Complete it in the same browser session.
+- Sign out and confirm that the old session no longer works. This signs out
+  of SSF only. An active Authentik session can sign you back in.
+- If discovery fails, verify the issuer and TLS routing. If access is denied,
+  verify group membership and ID token mappings. Avoid pasting tokens into
+  online tools or support tickets.
+
+Login challenges expire after 5 minutes. Sessions expire after 30 minutes
+without renewal. Each is capped at 256 entries in memory per application.
+Restarting clears all sessions and challenges. A new login reevaluates grants
+and revokes stale roles for the same subject. Group changes at the provider
+are not pushed to the service. Restart to invalidate all sessions immediately.
+The browser receives only opaque Secure, HttpOnly, SameSite=Lax host cookies
+and a CSRF value for actions. The service discards provider tokens after validation.
+
+## Disable or roll back
+
+Set `SSF_ADMIN_ENABLED=false` and restart. This also restores the original
+browser entry point at `/apple-scim/authorize`. Restrict access to that route
+at the proxy before disabling the console. No new database migration is needed
+for console login. Follow the [Apple credential rollback guide](Key-Management.md#apple-scim-credentials)
+if reverting to an older image.

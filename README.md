@@ -56,7 +56,7 @@
 
 Standalone service that sits next to Authentik and forwards user security events (account disablement, password change) to receivers implementing the [OpenID Shared Signals Framework](https://openid.net/specs/openid-sharedsignals-framework-1_0.html). One container supports one active SSF stream; a second registration returns HTTP 409. Use PATCH to update the existing stream. Multi-stream support (fan-out to multiple receivers) is planned for v1.1. Primary receiver: Apple Business Manager CAEP.
 
-Events are signed as RS256 JWTs (Security Event Tokens) and pushed over HTTPS. No admin panel: all configuration is environment variables.
+Events are signed as RS256 JWTs (Security Event Tokens) and pushed over HTTPS. An [optional OIDC console](docs/Admin-OIDC.md) supports Authentik group access and Apple authorization. It is off by default.
 
 ## How it works
 

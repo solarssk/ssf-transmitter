@@ -16,8 +16,15 @@ class _HealthcheckFilter(logging.Filter):
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
-        """Return False for Docker healthcheck access log lines."""
+        """Strip request queries before formatting OAuth redirects or checking the path."""
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            # Uvicorn passes client, method, request target, HTTP version and status.
+            record.args = (*args[:2], args[2].partition("?")[0], *args[3:])
         msg = record.getMessage()
+        if "?" in msg:
+            # Drop unrecognised formats instead of forwarding arbitrary query parameters.
+            return False
         return not ("127.0.0.1" in msg and "/jwks.json" in msg)
 
 

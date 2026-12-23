@@ -1,0 +1,169 @@
+"""Server-side console state scoped to a single application and its event loop."""
+
+from __future__ import annotations
+
+import hmac
+import secrets
+import time
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+from fastapi import HTTPException, Request
+from starlette.responses import Response
+
+_LOGIN_TTL = 300
+_SESSION_TTL = 1800
+_MAX_PENDING = 256
+_MAX_SESSIONS = 256
+LOGIN_COOKIE = "__Host-ssf-login"
+SESSION_COOKIE = "__Host-ssf-session"
+
+
+class Role(StrEnum):
+    ADMIN = "admin"
+    VIEWER = "viewer"
+
+
+@dataclass(frozen=True)
+class Grants:
+    admin_group: str
+    viewer_group: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.admin_group.strip() or self.admin_group == self.viewer_group:
+            raise ValueError("An explicit and distinct administrator group is required")
+        if self.viewer_group is not None and not self.viewer_group.strip():
+            raise ValueError("Omit the viewer group to disable read-only access")
+
+    def role(self, groups: object) -> Role | None:
+        if not isinstance(groups, list) or not all(isinstance(group, str) for group in groups):
+            return None
+        if self.admin_group in groups:
+            return Role.ADMIN
+        if self.viewer_group and self.viewer_group in groups:
+            return Role.VIEWER
+        return None
+
+
+def _random_value() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def _matches(expected: str, supplied: str) -> bool:
+    return hmac.compare_digest(expected.encode(), supplied.encode())
+
+
+@dataclass(frozen=True, repr=False)
+class Login:
+    expires: float
+    state: str = field(default_factory=_random_value)
+    nonce: str = field(default_factory=_random_value)
+    verifier: str = field(default_factory=_random_value)
+
+
+@dataclass(frozen=True, repr=False)
+class Session:
+    subject: str
+    role: Role
+    expires: float
+    csrf: str = field(default_factory=_random_value)
+    apple_binding: str = field(default_factory=_random_value)
+
+    def permits(self, csrf: str, *, admin: bool) -> bool:
+        return (not admin or self.role is Role.ADMIN) and _matches(self.csrf, csrf)
+
+
+def _set_cookie(response: Response, key: str, value: str, lifetime: int) -> None:
+    response.set_cookie(key, value, max_age=lifetime, path="/", secure=True, httponly=True, samesite="lax")
+
+
+def _clear_cookie(response: Response, key: str) -> None:
+    response.delete_cookie(key, path="/", secure=True, httponly=True, samesite="lax")
+
+
+class Sessions:
+    """Synchronous mutations allow a single consumer before awaiting any provider I/O."""
+
+    def __init__(self, grants: Grants):
+        self.grants = grants
+        self._pending: dict[str, Login] = {}
+        self._active: dict[str, Session] = {}
+
+    def begin(self, response: Response, previous: str = "") -> Login:
+        now = time.monotonic()
+        self._pending.pop(previous, None)
+        self._pending = {k: v for k, v in self._pending.items() if v.expires > now}
+        if len(self._pending) >= _MAX_PENDING:
+            raise OverflowError("Too many pending sign-ins")
+        browser = _random_value()
+        login = Login(now + _LOGIN_TTL)
+        self._pending[browser] = login
+        _set_cookie(response, LOGIN_COOKIE, browser, _LOGIN_TTL)
+        return login
+
+    def consume(self, browser: str, state: str, current: str) -> Login | None:
+        login = self._pending.get(browser)
+        if login is None or not _matches(login.state, state):
+            return None
+        del self._pending[browser]
+        if login.expires <= time.monotonic():
+            return None
+        # A failed exchange or a removed group must not leave the old session usable.
+        self._active.pop(current, None)
+        return login
+
+    def establish(self, response: Response, *, subject: str, groups: object) -> Session | None:
+        """Accept only claims from the configured provider after ID token validation."""
+        _clear_cookie(response, LOGIN_COOKIE)
+        role = self.grants.role(groups)
+        # A fresh verified group claim supersedes stale grants in other browsers too.
+        self._active = {k: v for k, v in self._active.items() if v.subject != subject or v.role is role}
+        if role is None or not subject.strip():
+            _clear_cookie(response, SESSION_COOKIE)
+            return None
+        now = time.monotonic()
+        self._active = {k: v for k, v in self._active.items() if v.expires > now}
+        if len(self._active) >= _MAX_SESSIONS:
+            raise OverflowError("Too many active sessions")
+        session_id = _random_value()
+        session = Session(subject, role, now + _SESSION_TTL)
+        self._active[session_id] = session
+        _set_cookie(response, SESSION_COOKIE, session_id, _SESSION_TTL)
+        return session
+
+    def lookup(self, session_id: str) -> Session | None:
+        session = self._active.get(session_id)
+        if session is not None and session.expires <= time.monotonic():
+            del self._active[session_id]
+            return None
+        return session
+
+    def logout(self, response: Response, session_id: str, browser: str) -> None:
+        self._active.pop(session_id, None)
+        self._pending.pop(browser, None)
+        _clear_cookie(response, SESSION_COOKIE)
+        _clear_cookie(response, LOGIN_COOKIE)
+
+
+def require_session(request: Request) -> Session:
+    sessions: Sessions = request.app.state.admin_sessions
+    session = sessions.lookup(request.cookies.get(SESSION_COOKIE, ""))
+    if session is None:
+        raise HTTPException(401, "Console sign-in required")
+    return session
+
+
+async def require_write(request: Request, *, admin: bool = True) -> Session:
+    csrf = request.headers.get("X-CSRF-Token", "")
+    if request.headers.get("content-type") == "application/x-www-form-urlencoded":
+        # The only form field is a single URL-safe token. Reject extra or repeated fields.
+        body = b""
+        async for part in request.stream():
+            if len(body) + len(part) > 128:
+                raise HTTPException(413, "Invalid form")
+            body += part
+        csrf = body[5:].decode("ascii", "replace") if body.startswith(b"csrf=") else ""
+    session = require_session(request)
+    if not session.permits(csrf, admin=admin):
+        raise HTTPException(403, "Console action denied")
+    return session

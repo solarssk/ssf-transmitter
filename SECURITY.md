@@ -32,13 +32,21 @@ This document covers the threat model, trust boundaries, and security properties
 - `GET /apple-scim/status` (if Apple SCIM is enabled)
 - `POST /apple-scim/sync` (if Apple SCIM is enabled)
 
+### Optional console
+
+[OIDC browser login](docs/Admin-OIDC.md) is off by default. When enabled, login
+and its callback establish a server-side session only after provider and group
+validation. Session cookies grant no machine permissions. Writes require CSRF
+validation. Only an administrator can initiate the Apple handoff, and the callback
+checks the originating session. Limit reverse proxy access and redact query strings.
+
 ### Public endpoints (no authentication required)
 
 - `GET /`: minimal service discovery (service name, version, link to SSF well-known)
 - `GET /.well-known/ssf-configuration`
 - `GET /jwks.json`
-- `GET /apple-scim/authorize` (initiates OAuth flow, admin browser)
-- `GET /apple-scim/callback` (OAuth redirect from Apple; CSRF-protected via `state` parameter)
+- `GET /apple-scim/authorize` (redirects to the console when enabled, otherwise starts Apple authorization)
+- `GET /apple-scim/callback` (single-use state, also requires the initiating admin session when the console is enabled)
 
 ### OpenAPI / Swagger (disabled by default)
 

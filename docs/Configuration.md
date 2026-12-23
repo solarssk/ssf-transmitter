@@ -76,6 +76,12 @@ Default `127.0.0.1` is correct only when nothing forwards `X-Forwarded-For` from
 | **Existing install** with ABM/stream already working | **Do not add** unless you plan to re-register the stream; queued SETs encrypted with the prior key will be blocked |
 | Rotating `SSF_MANAGEMENT_TOKEN` | Expect paused streams; re-register with `delivery.endpoint_url_token` before setting `status: enabled` |
 
+## Browser administration (optional)
+
+Set `SSF_ADMIN_ENABLED=true` only after configuring a confidential OIDC client.
+See [Console sign-in with Authentik](Admin-OIDC.md) for all six variables,
+redirect paths, access policy and rollback. This does not change SSF bearer authentication.
+
 ## Apple SCIM (optional)
 
 | Variable | Description |
@@ -103,7 +109,7 @@ Mount both volumes persistently. See [Key Management](Key-Management.md).
 
 Startup creates a `settings_audit` table alongside the existing `runtime_settings` table.
 The scheduler, manual sync and post-authorization sync read the effective settings.
-There is no public settings write endpoint or browser login in this change.
+The optional OIDC console does not expose a settings write endpoint yet.
 
 The internal store accepts only the SCIM interval, source group UUID, update mode
 and username recovery flag. A deployment variable locks its field even if the
