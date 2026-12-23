@@ -132,7 +132,7 @@ def apple_authorization_url(binding: str | None = None) -> str:
     return url
 
 
-async def _check_callback_session(request: Request) -> None:
+def _check_callback_session(request: Request) -> None:
     if request.app.state.admin_sessions is None:
         return
     session = require_session(request)
@@ -144,7 +144,6 @@ async def _check_callback_session(request: Request) -> None:
 
 @router.get(
     "/callback",
-    dependencies=[Depends(_check_callback_session)],
     summary="OAuth callback — Apple redirects here after admin approves",
     responses={
         400: {
@@ -159,6 +158,17 @@ async def _check_callback_session(request: Request) -> None:
         503: {"description": "Apple SCIM sync is not configured"},
     },
 )
+async def apple_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> dict:
+    """Check the initiating browser before accepting an Apple OAuth result."""
+    _check_callback_session(request)
+    return await callback(code=code, state=state, error=error)
+
+
 async def callback(
     code: str | None = None,
     state: str | None = None,

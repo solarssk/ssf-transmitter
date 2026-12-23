@@ -312,10 +312,14 @@ def test_capacity_failures(browser, provider, monkeypatch):
     assert browser.get(CONSOLE + "/login").status_code == 503
 
 
-def test_unusable_discovery_document_fails_closed(browser, provider):
+def test_unusable_discovery_document_fails_closed(browser, provider, monkeypatch):
+    monkeypatch.setattr(admin_sessions, "_MAX_PENDING", 1)
+    original = provider.metadata
     provider.metadata = []
     assert browser.get(CONSOLE + "/login").status_code == 502
     assert provider.exchanges == []
+    provider.metadata = original
+    assert provider.login(browser).status_code == 303
 
 
 def test_expired_callback_and_session_are_rejected_over_http(browser, provider, monkeypatch):

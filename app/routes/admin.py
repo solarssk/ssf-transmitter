@@ -23,6 +23,32 @@ def _one(request: Request, name: str) -> str:
     return values[0] if len(values) == 1 else ""
 
 
+async def _finish_login(request: Request, provider: Provider, sessions: Sessions, landing: str) -> Response:
+    pending = sessions.consume(
+        request.cookies.get(LOGIN_COOKIE, ""), _one(request, "state"), request.cookies.get(SESSION_COOKIE, "")
+    )
+    code = _one(request, "code")
+    if pending is None or not code or "error" in request.query_params:
+        raise HTTPException(400, "Invalid or expired sign-in")
+    if "iss" in request.query_params and _one(request, "iss") != provider.issuer:
+        raise HTTPException(400, "Unexpected provider")
+    try:
+        async with asyncio.timeout(20):
+            client = await Client.discover(provider)
+            subject, groups = await client.exchange(code, pending)
+    except Exception:
+        logger.warning("Console identity validation failed")
+        raise HTTPException(401, "Sign-in failed") from None
+    response = RedirectResponse(landing, status_code=303)
+    try:
+        session = sessions.establish(response, subject=subject, groups=groups)
+    except OverflowError:
+        raise HTTPException(503, "Session capacity reached") from None
+    if session is None:
+        raise HTTPException(403, "No console role assigned")
+    return response
+
+
 def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> APIRouter:
     landing = cfg.public_url("/admin")
     router = APIRouter(prefix="/admin", include_in_schema=False)
@@ -65,6 +91,7 @@ def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> API
                 client = await Client.discover(provider)
                 response.headers["Location"] = await client.authorize(pending)
         except Exception:
+            sessions.abandon(pending)
             logger.warning("Console provider discovery failed")
             raise HTTPException(502, "Sign-in unavailable") from None
         return response
@@ -72,29 +99,7 @@ def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> API
     @router.get("/oidc/callback")
     @limiter.limit("20/minute")
     async def callback(request: Request) -> Response:
-        pending = sessions.consume(
-            request.cookies.get(LOGIN_COOKIE, ""), _one(request, "state"), request.cookies.get(SESSION_COOKIE, "")
-        )
-        code = _one(request, "code")
-        if pending is None or not code or "error" in request.query_params:
-            raise HTTPException(400, "Invalid or expired sign-in")
-        if "iss" in request.query_params and _one(request, "iss") != provider.issuer:
-            raise HTTPException(400, "Unexpected provider")
-        try:
-            async with asyncio.timeout(20):
-                client = await Client.discover(provider)
-                subject, groups = await client.exchange(code, pending)
-        except Exception:
-            logger.warning("Console identity validation failed")
-            raise HTTPException(401, "Sign-in failed") from None
-        response = RedirectResponse(landing, status_code=303)
-        try:
-            session = sessions.establish(response, subject=subject, groups=groups)
-        except OverflowError:
-            raise HTTPException(503, "Session capacity reached") from None
-        if session is None:
-            raise HTTPException(403, "No console role assigned")
-        return response
+        return await _finish_login(request, provider, sessions, landing)
 
     @router.get("/session")
     @limiter.limit("60/minute")

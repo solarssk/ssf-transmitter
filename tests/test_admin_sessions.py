@@ -32,9 +32,11 @@ def cookie(response, key):
     for header in response.headers.getlist("set-cookie"):
         parsed.load(header)
     value = parsed[key]
-    assert value["secure"] and value["httponly"]
+    assert value["secure"]
+    assert value["httponly"]
     assert value["samesite"].lower() == "lax"
-    assert value["path"] == "/" and not value["domain"]
+    assert value["path"] == "/"
+    assert not value["domain"]
     return value.value
 
 

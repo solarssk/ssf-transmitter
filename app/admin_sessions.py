@@ -101,6 +101,10 @@ class Sessions:
         _set_cookie(response, LOGIN_COOKIE, browser, _LOGIN_TTL)
         return login
 
+    def abandon(self, login: Login) -> None:
+        """A failed discovery never returned a cookie to the browser."""
+        self._pending = {k: v for k, v in self._pending.items() if v is not login}
+
     def consume(self, browser: str, state: str, current: str) -> Login | None:
         login = self._pending.get(browser)
         if login is None or not _matches(login.state, state):
