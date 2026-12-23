@@ -170,3 +170,5 @@ dialog .actions { margin-top:24px }
   #apple { width:100% }
   #authorize { width:100% }
 }
+input::placeholder { color:var(--muted); opacity:1 }
+#stream-tools button { flex:1 }

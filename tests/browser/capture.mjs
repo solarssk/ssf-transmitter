@@ -62,6 +62,8 @@ try {
     await js("window.scrollTo(0,0)");
     await sleep(180);
     const geometry=await js(JSON.stringify(null)+" || (()=>{const shown=e=>e.getClientRects().length&&!e.closest('[hidden]');const buttons=[...document.querySelectorAll('button:not([role=tab]),a.button,input:not([type=checkbox]),select')].filter(e=>shown(e)&&!e.closest('aside'));return {width:document.documentElement.scrollWidth, viewport:innerWidth, heights:buttons.map(e=>({id:e.id||e.textContent.trim(),h:Math.round(e.getBoundingClientRect().height)})),tabs:[...document.querySelectorAll('[role=tabpanel]')].filter(shown).length}})()");
+    const ratio=await js("(() => {const e=document.getElementById('endpoint'); if(!e.getClientRects().length)return 21; const rgb=s=>s.match(/[0-9.]+/g).slice(0,3).map(Number); const lum=c=>c.map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);const a=lum(rgb(getComputedStyle(e,'::placeholder').color)),b=lum(rgb(getComputedStyle(e).backgroundColor));return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)})()");
+    assert(ratio>=4.5,name+" placeholder contrast "+ratio);
     assert(geometry.width<=geometry.viewport+1, name+" horizontal overflow "+JSON.stringify(geometry));
     assert(geometry.heights.every(v=>v.h===(width<=600?44:36)),name+" control height "+JSON.stringify(geometry.heights));
     const metrics=await call("Page.getLayoutMetrics");
