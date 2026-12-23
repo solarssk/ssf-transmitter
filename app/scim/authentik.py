@@ -5,16 +5,17 @@ Requires:
   AUTHENTIK_TOKEN — API token with read access to users (create in Authentik:
                     Admin → Directory → Tokens → Create, type "API")
   APPLE_SCIM_GROUP_ID — (optional) Authentik group UUID; only members of this
-                        group will be synced.  Leave unset to sync all active users.
+                        group will be synced.  Leave unset to sync all internal users.
 
 Return values:
-  list[dict]  — SCIM-mapped users (may be empty if there are genuinely no users)
+  SourceDirectory — SCIM-mapped users and the count excluded during mapping
   None        — upstream error (network failure, auth error, etc.)
 """
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 import httpx
 
@@ -22,6 +23,12 @@ from app.config import settings
 from app.security.http_logging import response_metadata
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SourceDirectory:
+    users: list[dict]
+    skipped: int
 
 
 def _map_to_scim(user: dict) -> dict:
@@ -64,7 +71,7 @@ def _build_initial_users_url(base: str, group_id: str) -> str:
     if group_id:
         logger.info("Apple SCIM: Authentik group filtering enabled group_id=%s", group_id)
         return f"{base}/api/v3/core/users/?groups_by_pk={group_id}&type=internal&page_size=500"
-    logger.info("Apple SCIM: Authentik group filtering disabled — syncing all active users")
+    logger.info("Apple SCIM: Authentik group filtering disabled — syncing all internal users")
     return f"{base}/api/v3/core/users/?type=internal&page_size=500"
 
 
@@ -82,12 +89,41 @@ def _log_page_error(resp: httpx.Response, group_id: str) -> None:
         logger.error("Authentik API error response=%s", response_metadata(resp))
 
 
-async def _fetch_all_users(url: str, headers: dict, group_id: str) -> list[dict] | None:
-    """Page through the Authentik users-list endpoint, returning None on any upstream error."""
+def _read_page(data: object, page: int) -> tuple[list[dict], int, int]:
+    if not isinstance(data, dict):
+        raise ValueError
+    rows = data.get("results")
+    meta = data.get("pagination")
+    if not isinstance(rows, list) or not isinstance(meta, dict):
+        raise ValueError
+    if any(type(meta.get(key)) is not int for key in ("current", "next", "count", "total_pages")):
+        raise ValueError
+    count, pages = meta["count"], meta["total_pages"]
+    if meta["current"] != page or pages < page or meta["next"] != (page + 1 if page < pages else 0):
+        raise ValueError
+    if count < 0 or pages > max(1, count) or (not rows and count):
+        raise ValueError
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("is_active"), bool):
+            raise ValueError
+        if any(row.get(k) is not None and not isinstance(row[k], str) for k in ("name", "email")):
+            raise ValueError
+        if row.get("pk") is not None and type(row["pk"]) is not int:
+            raise ValueError
+    return rows, count, pages
+
+
+async def _fetch_all_users(base_url: str, headers: dict, group_id: str) -> list[dict] | None:
+    """Finish the entire source read before allowing reconciliation."""
     all_users: list[dict] = []
+    seen: set[int] = set()
+    expected: tuple[int, int] | None = None
+    page = 1
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            while url:
+            while True:
+                # Authentik returns page numbers. Keep the configured origin and filters.
+                url = base_url if page == 1 else f"{base_url}&page={page}"
                 resp = await client.get(url, headers=headers)
                 if resp.status_code != 200:
                     _log_page_error(resp, group_id)
@@ -97,12 +133,29 @@ async def _fetch_all_users(url: str, headers: dict, group_id: str) -> list[dict]
                 except Exception:
                     logger.error("Authentik API returned non-JSON response=%s", response_metadata(resp))
                     return None
-                all_users.extend(data.get("results", []))
-                url = data.get("next")  # pagination — None when last page
+                rows, count, pages = _read_page(data, page)
+                if expected is not None and expected != (count, pages):
+                    raise ValueError
+                expected = count, pages
+                for row in rows:
+                    if pk := row.get("pk"):
+                        if pk in seen:
+                            raise ValueError
+                        seen.add(pk)
+                all_users.extend(rows)
+                if page == pages:
+                    if len(all_users) != count:
+                        raise ValueError
+                    return all_users
+                if len(all_users) >= count:
+                    raise ValueError
+                page += 1
+    except ValueError:
+        logger.error("Authentik users listing incomplete or invalid on page %d", page)
+        return None
     except httpx.HTTPError:
         logger.exception("Failed to fetch users from Authentik")
         return None
-    return all_users
 
 
 def _filter_and_map_users(all_users: list[dict]) -> list[dict]:
@@ -137,7 +190,7 @@ def _filter_and_map_users(all_users: list[dict]) -> list[dict]:
     return mapped
 
 
-async def get_users() -> list[dict] | None:
+async def get_users() -> SourceDirectory | None:
     """Return all eligible Authentik users mapped to SCIM format.
 
     If APPLE_SCIM_GROUP_ID is set only members of that group are returned.
@@ -145,7 +198,7 @@ async def get_users() -> list[dict] | None:
     excluded regardless of the group filter.
 
     Returns:
-        list[dict]: SCIM-mapped users — may be an empty list if there are none.
+        SourceDirectory: mapped accounts and the number excluded during mapping.
         None:       An upstream error occurred (misconfiguration, network, auth).
     """
     if not settings.authentik_url or not settings.authentik_token:
@@ -164,6 +217,7 @@ async def get_users() -> list[dict] | None:
     if group_id:
         logger.info("Fetched %d Authentik users from Apple SCIM group %s", len(all_users), group_id)
     else:
-        logger.info("Fetched %d active Authentik users", len(all_users))
+        logger.info("Fetched %d internal Authentik users", len(all_users))
 
-    return _filter_and_map_users(all_users)
+    mapped = _filter_and_map_users(all_users)
+    return SourceDirectory(mapped, len(all_users) - len(mapped))

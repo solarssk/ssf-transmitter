@@ -9,6 +9,9 @@ Versioning: [Semantic Versioning](https://semver.org/)
 
 ## [Unreleased]
 
+### Fixed
+- Read all Authentik user pages before Apple SCIM writes. Abort incomplete reads and include accounts missing a primary key or email in the sync outcome.
+
 ---
 
 ## [0.6.1] — 2026-11-27 — Revoke Apple sessions only for account disablement
