@@ -1,0 +1,237 @@
+/* Admitto (c) 2026 Filip Chochół, Apache-2.0. See LICENSE and NOTICE.
+   Source: https://github.com/solarssk/admitto/tree/7de19b634889a21cb5d429fe124a829a6b6f9777/packages/ui/src/styles/tokens
+   Modified for SSF Transmitter: combined the color, spacing, typography and elevation files.
+   No external fonts or runtime dependencies are loaded. */
+/* ============================================================
+   Admitto — Color tokens
+   Grounded in Tabler's default palette (the admin UI foundation).
+   Two layers: raw scales (--at-*) and semantic aliases (--text-*,
+   --surface-*, --border-*, --status-*).
+   ============================================================ */
+
+:root {
+  /* ---- Brand / primary (Tabler blue) ---- */
+  --at-blue:        #066fd1;
+  --at-blue-rgb:    6, 111, 209;   /* @kind other */
+  --at-blue-600:    #0560b8;   /* hover  */
+  --at-blue-700:    #04519c;   /* active */
+  --at-blue-050:    #e9f2fc;   /* tint surface */
+  --at-blue-100:    #cfe2f7;
+
+  /* ---- Neutral gray scale (cool slate) ---- */
+  --at-gray-50:   #f8fafc;
+  --at-gray-100:  #f1f5f9;
+  --at-gray-200:  #e2e8f0;
+  --at-gray-300:  #cbd5e1;
+  --at-gray-400:  #94a3b8;
+  --at-gray-500:  #64748b;
+  --at-gray-600:  #475569;
+  --at-gray-700:  #334155;
+  --at-gray-800:  #1e293b;
+  --at-gray-900:  #0f172a;
+
+  /* Tabler's signature ink + border (slightly warmer than slate) */
+  --at-ink:        #1d273b;   /* --tblr-body-color / dark */
+  --at-border-raw: #e6e7e9;   /* --tblr-border-color */
+
+  /* ---- Accent / status hues (Tabler theme colors) ---- */
+  --at-green:   #2fb344;   /* success / checked-in / VALID */
+  --at-green-050:#e9f7ec;
+  --at-green-600:#279a39;
+  --at-red:     #d63939;   /* danger / failed / INVALID / REVOKED */
+  --at-red-050: #fbeaea;
+  --at-red-600: #c02d2d;
+  --at-yellow:  #f59f00;   /* warning / ALREADY_CHECKED_IN / pending */
+  --at-yellow-050:#fdf3e1;
+  --at-teal:    #0ca678;   /* confirmed */
+  --at-azure:   #4299e1;   /* info / wallet links */
+  --at-azure-050:#e9f3fb;
+  --at-purple:  #ae3ec9;   /* VIP ticket tag */
+  --at-purple-050:#f6e9fa;
+
+  /* ============================================================
+     SEMANTIC ALIASES — author UIs against these
+     ============================================================ */
+
+  /* Brand */
+  --primary:           var(--at-blue);
+  --primary-rgb:       var(--at-blue-rgb);
+  --primary-hover:     var(--at-blue-600);
+  --primary-active:    var(--at-blue-700);
+  --primary-tint:      var(--at-blue-050);
+
+  /* Surfaces */
+  --surface-page:      var(--at-gray-100);   /* app background */
+  --surface-card:      #ffffff;              /* cards, panels, table rows */
+  --surface-sunken:    var(--at-gray-50);    /* table headers, wells */
+  --surface-muted:     var(--at-gray-50);    /* note/hint panels, form-section wells, skeleton shimmer base */
+  --surface-elevated:  var(--surface-card);  /* skeleton shimmer highlight sweep */
+  --surface-inverse:   var(--at-ink);        /* dark scan view, tooltips */
+  --surface-hover:     var(--at-gray-50);    /* row / item hover */
+  --skeleton-base:      var(--at-gray-100);  /* loading placeholder fill and shimmer base */
+  --skeleton-highlight: var(--at-gray-200);  /* loading placeholder shimmer sweep */
+
+  /* Text */
+  --text-primary:      var(--at-ink);        /* headings, key data */
+  --text-secondary:    var(--at-gray-600);   /* body, labels */
+  --text-muted:        var(--at-gray-500);   /* meta, captions, placeholders */
+  --text-disabled:     var(--at-gray-400);
+  --text-on-primary:   #ffffff;
+  --text-link:         var(--at-blue);
+
+  /* Borders */
+  --border:            var(--at-border-raw);
+  --border-strong:     var(--at-gray-300);
+  --border-focus:      var(--at-blue);
+
+  /* Status — attendee / delivery / pass / check-in */
+  --status-ok:         var(--at-green);
+  --status-ok-tint:    var(--at-green-050);
+  --status-ok-fg:      #1f7a2e;
+  --status-ok-hover:   var(--at-green-600);
+  --status-warn:       var(--at-yellow);
+  --status-warn-tint:  var(--at-yellow-050);
+  --status-warn-fg:    #9a6400;
+  --status-error:      var(--at-red);
+  --status-error-tint: var(--at-red-050);
+  --status-error-fg:   #b32525;
+  --status-error-hover:var(--at-red-600);
+  --status-info:       var(--at-azure);
+  --status-info-tint:  var(--at-azure-050);
+  --status-info-fg:    #2b6cb0;
+  --status-confirmed:  var(--at-teal);
+  --status-confirmed-tint:#e6f6f1;
+  --status-confirmed-fg:#097a59;
+  --status-vip:        var(--at-purple);
+  --status-vip-tint:   var(--at-purple-050);
+  --status-vip-fg:     #8a31a0;
+
+  /* Focus ring */
+  --focus-ring:        rgba(var(--at-blue-rgb), 0.25);
+}
+
+/* ============================================================
+   Admitto — Spacing, radius, sizing tokens
+   Bootstrap/Tabler-derived 4px base grid. Dense admin spacing.
+   ============================================================ */
+
+:root {
+  /* Spacing scale (4px base) */
+  --space-0:   0;
+  --space-1:   0.25rem;  /* 4  */
+  --space-2:   0.5rem;   /* 8  */
+  --space-3:   0.75rem;  /* 12 */
+  --space-4:   1rem;     /* 16 */
+  --space-5:   1.5rem;   /* 24 */
+  --space-6:   2rem;     /* 32 */
+  --space-7:   3rem;     /* 48 */
+  --space-8:   4rem;     /* 64 */
+
+  /* Component padding defaults */
+  --pad-card:      var(--space-5);   /* 24 — Tabler .card-body */
+  --pad-cell:      var(--space-3);   /* 12 — table cell */
+  --pad-control-x: 0.75rem;          /* inputs / buttons horizontal */
+  --pad-control-y: 0.4375rem;        /* ~7px — control vertical */
+
+  /* Radius (Tabler default 4px, dense) */
+  --radius-sm:   3px;
+  --radius:      4px;    /* default — buttons, inputs, cards */
+  --radius-md:   6px;
+  --radius-lg:   8px;    /* large surfaces, modals */
+  --radius-pill: 999px;  /* badges, avatars, status chips */
+
+  /* Control heights */
+  --control-h-sm: 1.75rem;   /* 28 */
+  --control-h:    2.25rem;   /* 36 — default input/button */
+  --control-h-lg: 2.75rem;   /* 44 — touch target (check-in) */
+
+  /* Layout */
+  --sidebar-w:      15rem;   /* 240 */
+  --sidebar-rail-w: 4.5rem;  /* 72 — tablet-portrait icon-only rail, see shell.css */
+  --topbar-h:       3.5rem;  /* 56  */
+  --container-max: 1320px;
+
+  /* Borders */
+  --border-width: 1px;
+}
+
+/* ============================================================
+   Admitto — Typography tokens
+   Tabler is a dense admin UI: 14px base, Inter, restrained weights.
+   ============================================================ */
+
+:root {
+  /* Families */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', 'Menlo', 'Consolas', monospace;
+
+  /* Weights */
+  --fw-regular:  400;  /* @kind other */
+  --fw-medium:   500;  /* @kind other */
+  --fw-semibold: 600;  /* @kind other */
+  --fw-bold:     700;  /* @kind other */
+
+  /* Type scale (rem against 16px root; admin base is 0.875rem = 14px) */
+  --fs-display: 1.75rem;   /* 28px — scan result, page hero numbers */
+  --fs-h1:      1.5rem;    /* 24px — page title */
+  --fs-h2:      1.25rem;   /* 20px — section / card title */
+  --fs-h3:      1rem;      /* 16px — subsection */
+  --fs-body:    0.875rem;  /* 14px — default body / table / form */
+  --fs-sm:      0.8125rem; /* 13px — secondary */
+  --fs-xs:      0.75rem;   /* 12px — meta, badges, table caption */
+  --fs-mono:    0.8125rem; /* 13px — tokens, serials */
+
+  /* Line heights */
+  --lh-tight:   1.25;  /* @kind other */
+  --lh-snug:    1.4;   /* @kind other */
+  --lh-normal:  1.5;   /* @kind other */
+
+  /* Letter-spacing */
+  --ls-tight:   -0.01em;   /* @kind other */
+  --ls-normal:  0;         /* @kind other */
+  --ls-caps:    0.04em;    /* @kind other */
+
+  /* Semantic roles */
+  --text-page-title-size:   var(--fs-h1);
+  --text-page-title-weight: var(--fw-semibold);
+  /* Card headers use the subsection step (same as .at-card__title), not section/h2. */
+  --text-card-title-size:   var(--fs-h3);
+  --text-card-title-weight: var(--fw-semibold);
+  --text-label-size:        var(--fs-xs);
+  --text-label-weight:      var(--fw-semibold);
+}
+
+/* ============================================================
+   Admitto — Elevation, shadow, focus, motion tokens
+   Tabler uses very subtle, cool-tinted shadows. Cards rely on
+   a 1px border + faint shadow rather than heavy drop shadows.
+   ============================================================ */
+
+:root {
+  /* Shadows (cool slate tint, low spread — Tabler style) */
+  --shadow-xs:   0 1px 2px 0 rgba(15, 23, 42, 0.04);
+  --shadow-sm:   0 1px 2px 0 rgba(15, 23, 42, 0.06);
+  --shadow-card: 0 1px 3px 0 rgba(15, 23, 42, 0.05), 0 1px 2px -1px rgba(15, 23, 42, 0.04);
+  --shadow-md:   0 4px 12px -2px rgba(15, 23, 42, 0.10);
+  --shadow-lg:   0 12px 28px -6px rgba(15, 23, 42, 0.18);   /* dropdowns, modals */
+  --shadow-scan: 0 0 0 4px rgba(255, 255, 255, 0.12);        /* scan target ring */
+
+  /* Focus ring (keyboard + form focus) */
+  --ring:        0 0 0 0.25rem var(--focus-ring);
+  --ring-width:  0.25rem;
+
+  /* Motion — admin UIs stay quick & calm: short, ease-out, no bounce */
+  --ease-out:    cubic-bezier(0.16, 1, 0.3, 1);    /* @kind other */
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);     /* @kind other */
+  --dur-fast:    120ms;   /* @kind other */
+  --dur:         180ms;   /* @kind other */
+  --dur-slow:    260ms;   /* @kind other */
+
+  /* Z-index ladder */
+  --z-sticky:    100;   /* @kind other */
+  --z-dropdown:  1000;  /* @kind other */
+  --z-overlay:   1040;  /* @kind other */
+  --z-modal:     1050;  /* @kind other */
+  --z-toast:     1030;  /* below camera overlay (--z-overlay) */
+  --z-tooltip:   1060;  /* above modals - a tooltip inside a dialog must still show */
+}

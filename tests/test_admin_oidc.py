@@ -333,3 +333,100 @@ def test_expired_callback_and_session_are_rejected_over_http(browser, provider, 
     params = provider.start(browser)
     assert browser.get(CALLBACK, params=params).status_code == 400
     assert len(provider.exchanges) == 1
+
+
+def test_overview_for_authenticated_viewer_and_generic_error(browser, provider, tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from app import database
+
+    endpoint = CONSOLE + "/overview"
+    path = tmp_path / "overview.db"
+    monkeypatch.setattr(database, "settings", replace(database.settings, database_path=str(path)))
+    assert browser.get(endpoint).status_code == 401
+    provider.claims["groups"] = [VIEWER]
+    with browser:
+        assert provider.login(browser).status_code == 303
+        assert browser.get(endpoint).json()["pending"] == 0
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("INSERT INTO operation_history (kind,finished_at,outcome) VALUES ('sync',1,'private-error')")
+            db.commit()
+        failed = browser.get(endpoint)
+        assert failed.status_code == 503
+        assert "private-error" not in failed.text
+
+
+def test_browser_landing_and_console_policy(browser, provider):
+    html = {"Accept": "text/html"}
+    landing = browser.get(CONSOLE, headers=html)
+    assert landing.status_code == 200
+    assert CONSOLE + "/login" in landing.text
+    assert "csrf" not in landing.text
+    assert config.settings.ssf_issuer not in landing.text
+    assert browser.get(CONSOLE + "/overview").status_code == 401
+    assert provider.login(browser).status_code == 303
+    page = browser.get(CONSOLE, headers=html)
+    policy = page.headers["content-security-policy"]
+    assert "unsafe-inline" not in policy
+    assert "default-src 'none'" in policy
+    assert "frame-ancestors 'none'" in policy
+    assert "form-action 'self' https://appleid.apple.com" in policy
+    assert "connect-src 'self'" in policy
+    nonce = policy.split("script-src 'nonce-")[1].split("'")[0]
+    assert f"style-src 'nonce-{nonce}'" in policy
+    assert f'<script nonce="{nonce}">' in page.text
+    assert f'<style nonce="{nonce}">' in page.text
+    assert nonce not in browser.get(CONSOLE).text
+    assert CONSOLE + "/overview" in page.text
+    assert BASE + "/.well-known/ssf-configuration" in page.text
+    assert "Connection setup" in page.text
+    assert page.headers["cache-control"] == "no-store"
+    csrf = browser.get(SESSION).json()["csrf"]
+    assert browser.post(LOGOUT, data={"csrf": csrf}, headers=html).headers["location"] == CONSOLE
+    assert browser.get(CONSOLE + "/overview").status_code == 401
+
+
+def test_browser_login_errors_offer_safe_restart(browser, provider):
+    html = {"Accept": "text/html"}
+    provider.claims.clear()
+    denied = browser.get(CALLBACK, params=provider.start(browser), headers=html)
+    assert denied.status_code == 403
+    assert "Access denied" in denied.text
+    assert "private-code" not in denied.text
+    assert "private-subject" not in denied.text
+    assert CONNECT not in denied.text
+    provider.metadata["issuer"] = "https://other.example.test/"
+    failed = browser.get(CONSOLE + "/login", headers=html)
+    assert failed.status_code == 502
+    assert "Sign-in unavailable" in failed.text
+    assert "other.example.test" not in failed.text
+
+
+def test_console_browser_apple_success_returns_to_directory(browser, provider, monkeypatch):
+    monkeypatch.setattr(apple_scim, "_exchange_authorization_code", AsyncMock(return_value=(3600, True)))
+    monkeypatch.setattr(apple_scim, "_background_sync", AsyncMock())
+    assert provider.login(browser).status_code == 303
+    redirect = browser.post(CONNECT, data={"csrf": browser.get(SESSION).json()["csrf"]})
+    state = parse_qs(urlsplit(redirect.headers["location"]).query)["state"][0]
+    params = {"state": state, "code": "private-code"}
+    result = browser.get(APPLE_CALLBACK, params=params, headers={"Accept": "text/html"})
+    assert result.status_code == 303
+    assert result.headers["location"] == CONSOLE + "#directory"
+    assert browser.get(APPLE_CALLBACK, params=params).status_code == 403
+
+
+def test_console_html_escapes_issuer_and_limits_apple_origin(provider):
+    from app.admin_sessions import Role, Session
+    from app.admin_ui import dashboard
+
+    session = Session("private", Role.ADMIN, 0)
+    cfg = replace(config.settings, ssf_issuer='https://example.test/</code><script>alert("x")</script>')
+    page = dashboard(cfg, session)
+    assert b"&lt;script&gt;" in page.body
+    assert b"<script>alert" not in page.body
+    with pytest.raises(ValueError, match="Invalid Apple authorization host"):
+        dashboard(replace(cfg, apple_scim_authorize_url="https://example.test; bad/"), session)
+    viewer = dashboard(cfg, replace(session, role=Role.VIEWER))
+    assert b"Authorize Apple SCIM" not in viewer.body
+    assert "appleid.apple.com" not in viewer.headers["content-security-policy"]

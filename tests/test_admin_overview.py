@@ -1,0 +1,76 @@
+"""Read-only dashboard health with synthetic history and an encrypted-queue stand-in."""
+
+from __future__ import annotations
+
+import aiosqlite
+import pytest
+
+from app.admin_overview import read_overview
+from app.scim.coordination import sync_schedule
+
+pytestmark = pytest.mark.anyio
+
+
+async def test_empty_overview_is_distinct_from_a_completed_delivery(scim_settings_db):
+    data = await read_overview(scim_enabled=False)
+    assert data.stream is None
+    assert data.pending == 0
+    assert data.blocked == 0
+    assert data.last_delivery is None
+    assert data.last_accepted_at is None
+    assert data.last_sync is None
+    assert data.last_complete_at is None
+    assert data.next_sync_at is None
+
+
+async def test_latest_attempts_do_not_overwrite_last_success(scim_settings_db):
+    async with aiosqlite.connect(scim_settings_db) as db:
+        await db.execute(
+            "INSERT INTO streams VALUES ('private-id','private-aud','private-url','private-token','[]','enabled',1)"
+        )
+        await db.executemany(
+            "INSERT INTO set_outbox (stream_id,payload,created_at,status,attempts,next_attempt_at,last_error) "
+            "VALUES ('private-id','private-body',?,?,?,?, 'private-error')",
+            [(100, "blocked", 1, 200), (150, "pending", 1, 250), (200, "pending", 0, 0)],
+        )
+        await db.executemany(
+            "INSERT INTO operation_history (kind,finished_at,outcome) VALUES (?,?,?)",
+            [
+                ("delivery", 120, "delivered"),
+                ("delivery", 140, "retry_timeout"),
+                ("sync", 130, '{"trigger":"scheduled","status":"ok"}'),
+                ("sync", 155, '{"trigger":"manual","status":"partial","skipped":4}'),
+            ],
+        )
+        await db.commit()
+    sync_schedule().next_sync_at = 400
+    data = await read_overview(scim_enabled=True)
+    assert "private" not in data.model_dump_json()
+    assert data.pending == 2
+    assert data.blocked == 1
+    assert data.oldest_pending_at == 150
+    assert data.next_retry_at == 250
+    assert data.last_delivery == "retry_timeout"
+    assert data.last_accepted_at == 120
+    assert data.last_sync_at == 155
+    assert data.last_complete_at == 130
+    assert data.last_sync.skipped == 4
+    assert data.next_sync_at == 400
+    async with aiosqlite.connect(scim_settings_db) as db:
+        await db.execute("UPDATE streams SET status='paused'")
+        await db.commit()
+    paused = await read_overview(scim_enabled=True)
+    assert paused.next_retry_at is None
+    assert paused.pending == 2
+
+
+async def test_grant_presence_does_not_claim_a_successful_sync(scim_settings_db):
+    assert not (await read_overview(scim_enabled=True)).apple_grant_stored
+    async with aiosqlite.connect(scim_settings_db) as db:
+        await db.execute("INSERT INTO apple_scim_credentials VALUES (1,'private-payload',0,1)")
+        await db.commit()
+    data = await read_overview(scim_enabled=True)
+    assert data.apple_grant_stored
+    assert "private" not in data.model_dump_json()
+    assert data.last_complete_at is None
+    assert not (await read_overview(scim_enabled=False)).apple_grant_stored

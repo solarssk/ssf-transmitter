@@ -10,6 +10,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
 ## [Unreleased]
 
 ### Added
+- Guide operators through [console setup](docs/Admin-OIDC.md#first-connection-and-daily-checks) and show stream state, queue health, confirmed receipts and directory sync outcomes. Return browsers to the console after Apple authorization.
 - Add optional [OIDC console sign-in](docs/Admin-OIDC.md), administrator and viewer groups, local logout and session-bound Apple authorization. Leave disabled for the existing Apple flow. Omit query parameters from Uvicorn access logs.
 - Keep the latest 500 SCIM runs and 500 queued SET outcomes separately in SQLite. Store timestamps, counters and fixed categories without account details or payloads.
 

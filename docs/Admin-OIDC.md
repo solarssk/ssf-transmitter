@@ -2,8 +2,8 @@
 
 The console is optional. Leave `SSF_ADMIN_ENABLED` unset or false to keep the
 admin routes unregistered and the existing Apple authorization flow unchanged.
-The initial page shows the current role, Apple connection action when configured,
-and sign-out. It does not expose a settings editor yet.
+The console provides a guided setup checklist and a read-only service overview.
+Administrators can also authorize Apple SCIM. Deployment secrets stay outside the browser.
 
 ## Configure Authentik
 
@@ -50,14 +50,15 @@ applications that could read same-origin content.
 
 ## Verify the connection
 
-Open `<SSF_BASE_URL>/admin`. The browser follows a code flow with PKCE S256.
+Open `<SSF_BASE_URL>/admin` and select **Continue with OpenID Connect**.
+The browser follows a code flow with PKCE S256.
 The confidential client uses HTTP Basic at the token endpoint. The server
 checks the configured issuer, signature, expiration, issue time, single client
 audience, nonce and any authorized-party claim. A missing or malformed group
 list denies access. Names match exactly and the administrator group wins
 if both are present. There is no password or bearer-token fallback.
 
-- Sign in as a viewer. The page should offer sign-out only.
+- Sign in as a viewer. Check that you can read the overview but cannot authorize Apple.
 - Sign in as an administrator. With Apple SCIM configured, the page also
   offers **Authorize Apple SCIM**. Only proceed when ready to authorize
   the connection and start a sync. Complete it in the same browser session.
@@ -82,6 +83,36 @@ cannot be reversed by delayed callbacks. Group changes at the provider
 are not pushed to the service. Restart to invalidate all sessions immediately.
 The browser receives only opaque Secure, HttpOnly, SameSite=Lax host cookies
 and a CSRF value for actions. The service discards provider tokens after validation.
+
+## First connection and daily checks
+
+1. Under **Setup**, compare the displayed SSF issuer with the receiver configuration.
+   Open discovery to check the advertised URLs. Register through the receiver
+   or [management API](API.md), then refresh the overview. An enabled stream
+   can still have no recorded deliveries.
+2. If using directory sync, verify the [group scope and update mode](Apple-SCIM-Sync.md)
+   before authorizing. Authorization can change Apple accounts. An HTML browser
+   returns to **Directory sync** after a successful exchange. JSON clients retain
+   the existing response. A stored grant only means a record exists. Refresh
+   to check the first completed run, errors, skipped accounts and conflicts.
+3. Check **Deliveries** for pending and blocked events. A paused stream holds
+   pending events. The next retry is the earliest scheduled retry of a previously
+   attempted event. Follow [queue recovery](API.md#get-ssfdeliverystatus)
+   before retrying blocked events. The console does not mutate the queue.
+
+The most recent attempt and the most recent receipt can differ. A receipt means
+the receiver returned an empty HTTP 202. It says nothing about device behavior.
+History spans stream changes and retains up to 500 records of each type.
+An empty history can also mean older records have expired.
+
+The overview loads on entry and on **Refresh**. Times use the browser's time
+zone. After a minute the snapshot is marked out of date. A failed refresh
+labels the previous data as stale. An expired session hides it on refresh.
+Enable JavaScript for the overview. Styles and scripts ship with the image,
+including the [Admitto tokens](../app/static/admitto/tokens.css) and their
+[license](../app/static/admitto/LICENSE) and [notice](../app/static/admitto/NOTICE).
+Preserve the console's per-response Content Security Policy through the proxy.
+No additional service, environment variable or database migration is needed.
 
 ## Disable or roll back
 

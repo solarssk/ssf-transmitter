@@ -1,0 +1,88 @@
+<a class="skip" href="#overview">Skip to overview</a>
+<header>
+  $brand
+  <button id="menu" aria-expanded="false" aria-controls="navigation">Menu</button>
+  <nav aria-label="Console" id="navigation">
+    <a href="#overview">Overview</a>
+    <a href="#stream">Stream</a>
+    <a href="#deliveries">Deliveries</a>
+    <a href="#directory">Directory sync</a>
+    <a href="#setup">Setup</a>
+  </nav>
+  <div class="account">
+    <span>$role</span>
+    <button id="theme" aria-pressed="false">Dark mode</button>
+    <form method="post" action="$root/logout">$csrf<button>Sign out</button></form>
+  </div>
+</header>
+<main id="overview" tabindex="-1" data-endpoint="$root/overview">
+  <div class="heading">
+    <div><h1>Overview</h1><p id="freshness" role="status">Loading service data…</p></div>
+    <button id="refresh" disabled>Refresh</button>
+  </div>
+  <noscript>Enable JavaScript to load service data.
+    <form method="post" action="$root/logout">$csrf<button>Sign out</button></form>
+  </noscript>
+  <p id="notice" role="alert" hidden></p>
+  <a id="login" class="button primary" href="$root/login" hidden>Sign in again</a>
+  <div id="snapshot" hidden>
+    <a class="callout" id="attention" href="#setup" hidden></a>
+    <div class="grid">
+      <section id="stream" tabindex="-1">
+        <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Event stream</h2>
+        <strong id="state"></strong>
+        <dl>
+          <div><dt>Latest attempt</dt><dd id="outcome"></dd></div>
+          <div><dt>Attempted at</dt><dd id="attempted"></dd></div>
+          <div><dt>Last receipt</dt><dd id="accepted"></dd></div>
+        </dl>
+        <a href="#setup">Check registration</a>
+      </section>
+      <section id="deliveries" tabindex="-1">
+        <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg>Delivery queue</h2>
+        <strong id="pending"></strong>
+        <dl>
+          <div><dt>Blocked</dt><dd id="blocked"></dd></div>
+          <div><dt>Oldest pending</dt><dd id="oldest"></dd></div>
+          <div><dt>Next retry</dt><dd id="retry"></dd></div>
+        </dl>
+        <a id="queue-link" href="#recovery">Delivery guidance</a>
+      </section>
+      <section id="directory" tabindex="-1">
+        <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 0 1 14-4l2 3m0-6v6h-6m6 5a8 8 0 0 1-14 4l-2-3m0 6v-6h6"/></svg>Directory sync</h2>
+        <strong id="sync"></strong>
+        <dl>
+          <div><dt>Last run</dt><dd id="ran"></dd></div>
+          <div><dt>Last complete</dt><dd id="complete"></dd></div>
+          <div><dt>Next scheduled</dt><dd id="next"></dd></div>
+        </dl>
+        <a href="#apple">Review Apple SCIM</a>
+      </section>
+    </div>
+    <p class="caption">Times are local. Receipts cover all streams in the retained history. A receipt confirms delivery only.</p>
+    <section id="setup" tabindex="-1">
+      <h2>Connection setup</h2>
+      <ol>
+        <li><h3>Confirm your issuer</h3>
+          <p>Match this value to the issuer configured at the receiver.</p>
+          <code>$issuer</code>
+        </li>
+        <li><h3>Register the receiver <span id="registration"></span></h3>
+          <p id="stream-help"></p>
+          <a href="$discovery" target="_blank" rel="noopener">Open discovery document ↗</a>
+        </li>
+        <li id="apple" tabindex="-1"><h3>Connect Apple SCIM <span>Optional</span></h3>
+          <p id="grant"></p><p id="result"></p>
+          $connect
+        </li>
+      </ol>
+    </section>
+    <details id="recovery">
+      <summary>Delivery guidance</summary>
+      <p id="queue"></p>
+      <p>Check the receiver and proxy for an empty HTTP 202 response. For blocked events, review the
+      service logs and correct the receiver or restore the original encryption key before retrying
+      with the management API. A retry sends the same signed event.</p>
+    </details>
+  </div>
+</main>

@@ -63,8 +63,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         content_type = response.headers.get("content-type", "")
         docs_html_paths = {"/docs", "/redoc", "/docs/oauth2-redirect"}
         if "text/html" in content_type and request.url.path not in docs_html_paths:
-            response.headers["Content-Security-Policy"] = (
-                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+            response.headers.setdefault(
+                "Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
             )
         return response
 

@@ -34,6 +34,7 @@ from app.admin_sessions import Role, require_session
 from app.auth import require_management_auth
 from app.config import settings
 from app.history import track_sync
+from app.routes.root import wants_html
 from app.runtime_settings import InvalidStoredSettings, directory_sync
 from app.scim.apple import AppleUserListError, sync_users
 from app.scim.authentik import get_users
@@ -150,8 +151,10 @@ def _check_callback_session(request: Request) -> None:
 
 @router.get(
     "/callback",
+    response_model=dict,
     summary="OAuth callback — Apple redirects here after admin approves",
     responses={
+        303: {"description": "Return to the enabled console after browser authorization"},
         400: {
             "description": "Missing 'code' or 'state' parameter, invalid/expired state "
             "(CSRF check failed), or Apple returned an OAuth error via ?error="
@@ -171,10 +174,13 @@ async def apple_callback(
     code: str | None = None,
     state: str | None = None,
     error: str | None = None,
-) -> dict:
+) -> dict | RedirectResponse:
     """Check the initiating browser before accepting an Apple OAuth result."""
     _check_callback_session(request)
-    return await callback(code=code, state=state, error=error)
+    result = await callback(code=code, state=state, error=error)
+    if request.app.state.admin_sessions is not None and wants_html(request):
+        return RedirectResponse(settings.public_url("/admin") + "#directory", status_code=303)
+    return result
 
 
 async def callback(

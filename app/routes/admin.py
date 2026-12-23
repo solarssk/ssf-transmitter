@@ -1,19 +1,22 @@
-"""Browser authentication only. Machine endpoints keep their own bearer dependency."""
+"""Browser console. Machine endpoints keep their own bearer dependency."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from html import escape
 
+import aiosqlite
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 
 from app.admin_oidc import Client, Provider
-from app.admin_sessions import LOGIN_COOKIE, SESSION_COOKIE, Role, Sessions, require_session, require_write
+from app.admin_overview import Overview, read_overview
+from app.admin_sessions import LOGIN_COOKIE, SESSION_COOKIE, Sessions, require_session, require_write
+from app.admin_ui import dashboard, sign_in
 from app.config import Settings
 from app.rate_limit import limiter
 from app.routes.apple_scim import apple_authorization_url
+from app.routes.root import wants_html
 
 logger = logging.getLogger(__name__)
 
@@ -58,25 +61,10 @@ def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> API
     async def console(request: Request) -> Response:
         session = sessions.lookup(request.cookies.get(SESSION_COOKIE, ""))
         if session is None:
+            if wants_html(request):
+                return sign_in(cfg)
             return RedirectResponse(landing + "/login", status_code=303)
-        root = escape(landing)
-        hidden = f'<input type="hidden" name="csrf" value="{escape(session.csrf)}">'
-        connect = ""
-        if session.role is Role.ADMIN and cfg.apple_scim_enabled:
-            connect = (
-                f'<form method="post" action="{root}/apple-scim/authorize">{hidden}'
-                '<button type="submit">Authorize Apple SCIM</button></form>'
-            )
-        return HTMLResponse(
-            '<!doctype html><html lang="en"><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            "<title>SSF Transmitter</title><style>body{font:1rem system-ui;max-width:38rem;"
-            "margin:10vh auto;padding:1rem;color-scheme:light dark}button{font:inherit;"
-            "padding:.6rem 1rem;margin-bottom:1rem;cursor:pointer}</style>"
-            f"<main><h1>SSF Transmitter</h1><p>Signed in as {session.role.value}</p>{connect}"
-            f'<form method="post" action="{root}/logout">{hidden}'
-            '<button type="submit">Sign out</button></form></main></html>'
-        )
+        return dashboard(cfg, session)
 
     @router.get("/login")
     @limiter.limit("10/minute")
@@ -90,13 +78,20 @@ def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> API
         except Exception:
             sessions.abandon(pending)
             logger.warning("Console provider discovery failed")
+            if wants_html(request):
+                return sign_in(cfg, 502)
             raise HTTPException(502, "Sign-in unavailable") from None
         return response
 
     @router.get("/oidc/callback")
     @limiter.limit("20/minute")
     async def callback(request: Request) -> Response:
-        return await _finish_login(request, provider, sessions, landing)
+        try:
+            return await _finish_login(request, provider, sessions, landing)
+        except HTTPException as exc:
+            if wants_html(request):
+                return sign_in(cfg, exc.status_code)
+            raise
 
     @router.get("/session")
     @limiter.limit("60/minute")
@@ -104,11 +99,21 @@ def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> API
         session = require_session(request)
         return {"role": session.role.value, "csrf": session.csrf}
 
+    @router.get("/overview")
+    @limiter.limit("30/minute")
+    async def overview(request: Request) -> Overview:
+        require_session(request)
+        try:
+            return await read_overview(scim_enabled=cfg.apple_scim_enabled)
+        except aiosqlite.Error, ValueError, TypeError:
+            logger.warning("Console overview unavailable")
+            raise HTTPException(503, "Unable to load current service data") from None
+
     @router.post("/logout")
     @limiter.limit("20/minute")
     async def logout(request: Request) -> Response:
         await require_write(request, admin=False)
-        response = RedirectResponse(cfg.public_url("/"), status_code=303)
+        response = RedirectResponse(landing if wants_html(request) else cfg.public_url("/"), status_code=303)
         sessions.logout(response, request.cookies[SESSION_COOKIE], request.cookies.get(LOGIN_COOKIE, ""))
         return response
 
