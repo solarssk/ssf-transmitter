@@ -318,3 +318,17 @@ async def test_sync_accounts_for_source_exclusions(monkeypatch, valid, missing, 
     monkeypatch.setattr(apple, "_sync_users", reconcile)
     result = await apple.sync_users("token", batch)
     assert (result.status, result.skipped, result.unchanged) == (status, missing, valid)
+
+
+@pytest.mark.anyio
+async def test_repeated_identity_on_nonadjacent_pages_aborts_the_whole_read(monkeypatch):
+    first = _user(1, "first@example.test")
+    middle = _user(2, "second@example.test")
+    _directory(
+        monkeypatch,
+        FakeResponse(200, _page([first], 1, 3, 3)),
+        FakeResponse(200, _page([middle], 2, 3, 3)),
+        FakeResponse(200, _page([first], 3, 3, 3)),
+    )
+    assert await authentik.get_users() is None
+    assert len(FakeAsyncClient.requests) == 3

@@ -113,36 +113,36 @@ async def lifespan(app: FastAPI):
     set_delivery_stop = asyncio.Event()
     set_delivery_task = asyncio.create_task(delivery_loop(set_delivery_stop))
     apple_scim_task: asyncio.Task | None = None
-    if settings.apple_scim_enabled:
-        logger.info("Apple SCIM sync enabled — background sync every %ds", settings.apple_scim_sync_interval)
-        apple_scim_task = asyncio.create_task(_apple_scim_sync_loop())
+    try:
+        if settings.apple_scim_enabled:
+            logger.info("Apple SCIM sync enabled — background sync every %ds", settings.apple_scim_sync_interval)
+            apple_scim_task = asyncio.create_task(_apple_scim_sync_loop())
+        yield
+    finally:
+        set_delivery_stop.set()
+        if apple_scim_task is not None:
+            apple_scim_task.cancel()
+        await _drain_workers(set_delivery_task, apple_scim_task)
 
-    yield
 
-    set_delivery_stop.set()
+async def _drain_workers(set_delivery_task: asyncio.Task, apple_scim_task: asyncio.Task | None) -> None:
+    """Collect both tasks without masking the exception that ended the lifespan."""
+    tasks = [set_delivery_task]
     if apple_scim_task is not None:
-        apple_scim_task.cancel()
-    delivery_results = await asyncio.gather(set_delivery_task, return_exceptions=True)
-    delivery_result = delivery_results[0]
-    if isinstance(delivery_result, asyncio.CancelledError):
-        logger.info("SSF delivery outbox worker stopped")
-    elif isinstance(delivery_result, BaseException):
-        logger.warning("SSF delivery outbox worker exited with an unexpected error", exc_info=delivery_result)
+        tasks.append(apple_scim_task)
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    delivery = results[0]
+    if isinstance(delivery, BaseException) and not isinstance(delivery, asyncio.CancelledError):
+        logger.warning("SSF delivery outbox worker exited with an unexpected error", exc_info=delivery)
     else:
         logger.info("SSF delivery outbox worker stopped")
 
     if apple_scim_task is not None:
-        # gather(..., return_exceptions=True) collects the task's outcome
-        # without re-raising it here — unlike `try: await task / except
-        # CancelledError`, there is no exception left needing a re-raise for
-        # this coroutine's own cancellation semantics, since the exception
-        # belongs to apple_scim_task, not to lifespan().
-        gather_results = await asyncio.gather(apple_scim_task, return_exceptions=True)
-        result = gather_results[0]
-        if isinstance(result, asyncio.CancelledError):
+        sync = results[1]
+        if isinstance(sync, asyncio.CancelledError):
             logger.info("Apple SCIM: sync loop stopped")
-        elif isinstance(result, BaseException):
-            logger.warning("Apple SCIM: sync loop exited with an unexpected error", exc_info=result)
+        elif isinstance(sync, BaseException):
+            logger.warning("Apple SCIM: sync loop exited with an unexpected error", exc_info=sync)
 
 
 def create_app() -> FastAPI:
