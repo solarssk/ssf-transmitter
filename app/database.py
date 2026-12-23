@@ -342,6 +342,19 @@ async def get_stream_by_id(stream_id: str) -> Stream | None:
     return _row_to_stream(row) if row else None
 
 
+async def _update_pending_deliveries(
+    db: aiosqlite.Connection, stream: Stream, status: str, delivery_configuration_changed: bool
+) -> None:
+    """Apply queue changes in the stream transaction. Pausing alone preserves pending SETs."""
+    if delivery_configuration_changed or status == "disabled":
+        await db.execute("DELETE FROM set_outbox WHERE stream_id = ? AND status = 'pending'", (stream.stream_id,))
+    elif status == "enabled" and stream.status != "enabled":
+        await db.execute(
+            "UPDATE set_outbox SET next_attempt_at = 0 WHERE stream_id = ? AND status = 'pending'",
+            (stream.stream_id,),
+        )
+
+
 async def update_stream(payload: dict[str, Any], *, expected_id: str | None = None) -> Stream | None:
     """Update fields on the existing stream; returns None if no stream exists."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
@@ -380,13 +393,7 @@ async def update_stream(payload: dict[str, Any], *, expected_id: str | None = No
             or runtime_endpoint_token != stream.endpoint_token
             or events_requested != stream.events_requested
         )
-        if delivery_configuration_changed or status == "disabled":
-            await db.execute("DELETE FROM set_outbox WHERE stream_id = ? AND status = 'pending'", (stream.stream_id,))
-        elif status == "enabled" and stream.status != "enabled":
-            await db.execute(
-                "UPDATE set_outbox SET next_attempt_at = 0 WHERE stream_id = ? AND status = 'pending'",
-                (stream.stream_id,),
-            )
+        await _update_pending_deliveries(db, stream, status, delivery_configuration_changed)
 
         await db.execute(
             """
