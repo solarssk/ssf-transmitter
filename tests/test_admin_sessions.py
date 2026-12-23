@@ -49,9 +49,11 @@ def begin(store, previous=""):
     return browser, request
 
 
-def establish(store, groups):
+def establish(store, groups, subject=SUBJECT):
     response = Response()
-    session = store.establish(response, subject=SUBJECT, groups=groups)
+    browser, pending = begin(store)
+    assert store.consume(browser, pending.state, "") is pending
+    session = store.establish(response, subject=subject, groups=groups, issued_at=100, login=pending)
     assert cookie(response, auth.LOGIN_COOKIE) == ""
     assert SUBJECT not in str(response.headers)
     return cookie(response, auth.SESSION_COOKIE), session
@@ -119,9 +121,9 @@ def test_capacity_does_not_evict_live_sessions_and_expiry_releases_space(store, 
     monkeypatch.setattr(auth, "_MAX_PENDING", 1)
     monkeypatch.setattr(auth, "_MAX_SESSIONS", 1)
     browser, first = begin(store)
-    with pytest.raises(OverflowError):
-        begin(store)
-    begin(store, browser)
+    monkeypatch.setattr(auth, "_ADMIN_RESERVE", 0)
+    other, new = begin(store)
+    assert store.consume(other, new.state, "") is new
     assert store.consume(browser, first.state, "") is None
     current, session = establish(store, [ADMIN])
     with pytest.raises(OverflowError):
@@ -131,3 +133,66 @@ def test_capacity_does_not_evict_live_sessions_and_expiry_releases_space(store, 
     assert store.lookup(current) is None
     begin(store)
     assert establish(store, [VIEWER])[1].role is auth.Role.VIEWER
+
+
+def complete(store, login, issued_at, groups, subject=SUBJECT):
+    response = Response()
+    session = store.establish(response, subject=subject, groups=groups, issued_at=issued_at, login=login)
+    if session is None:
+        return None
+    return cookie(response, auth.SESSION_COOKIE)
+
+
+def pending_login(store):
+    browser, login = begin(store)
+    assert store.consume(browser, login.state, "") is login
+    return login
+
+
+@pytest.mark.parametrize("new_groups", [[VIEWER], []])
+@pytest.mark.parametrize("old_iat", [99, 100])
+def test_delayed_admin_completion_cannot_reverse_newer_role_or_denial(store, new_groups, old_iat):
+    earlier = pending_login(store)
+    later = pending_login(store)
+    current = complete(store, later, 100, new_groups)
+    assert complete(store, earlier, old_iat, [ADMIN]) is None
+    if new_groups:
+        assert store.lookup(current).role is auth.Role.VIEWER
+    else:
+        assert current is None
+    replacement = complete(store, pending_login(store), 101, [ADMIN])
+    assert store.lookup(replacement).role is auth.Role.ADMIN
+
+
+def test_verified_issue_time_precedes_browser_order_and_preserves_same_role_sessions(store):
+    first = pending_login(store)
+    second = pending_login(store)
+    viewer = complete(store, first, 101, [VIEWER])
+    assert complete(store, second, 100, [ADMIN]) is None
+    same_role = complete(store, pending_login(store), 101, [VIEWER])
+    assert store.lookup(viewer).role is auth.Role.VIEWER
+    assert store.lookup(same_role).role is auth.Role.VIEWER
+
+
+def test_decision_limit_and_expiry_cannot_resurrect_stale_grants(store, clock, monkeypatch):
+    monkeypatch.setattr(auth, "_MAX_DECISIONS", 1)
+    old = pending_login(store)
+    assert complete(store, pending_login(store), 101, []) is None
+    other = complete(store, pending_login(store), 102, [ADMIN], subject="another-user")
+    assert complete(store, old, 100, [ADMIN]) is None
+    assert store.lookup(other).role is auth.Role.ADMIN
+    pending = pending_login(store)
+    clock.now += auth._LOGIN_TTL
+    assert complete(store, pending, 103, [ADMIN]) is None
+    assert complete(store, pending_login(store), 104, [ADMIN]) is not None
+
+
+def test_viewers_cannot_consume_reserved_admin_capacity(store, monkeypatch):
+    monkeypatch.setattr(auth, "_MAX_SESSIONS", 2)
+    monkeypatch.setattr(auth, "_ADMIN_RESERVE", 1)
+    viewer, _ = establish(store, [VIEWER])
+    with pytest.raises(OverflowError):
+        establish(store, [VIEWER], subject="another-viewer")
+    admin, _ = establish(store, [ADMIN], subject="operator")
+    assert store.lookup(viewer).role is auth.Role.VIEWER
+    assert store.lookup(admin).role is auth.Role.ADMIN

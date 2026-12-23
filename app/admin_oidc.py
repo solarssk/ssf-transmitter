@@ -107,7 +107,7 @@ class Client:
             extras_params={"nonce": login.nonce},
         )
 
-    async def exchange(self, code: str, login: Login) -> tuple[str, object]:
+    async def exchange(self, code: str, login: Login) -> tuple[str, object, int]:
         tokens = await self.oauth.get_access_token(code, self.provider.callback, code_verifier=login.verifier)
         token = tokens["id_token"]
         header = jwt.get_unverified_header(token)
@@ -132,4 +132,6 @@ class Client:
             raise ValueError("Unexpected OIDC nonce")
         if not isinstance(claims["sub"], str) or not claims["sub"].strip():
             raise ValueError("Invalid OIDC subject")
-        return claims["sub"], claims.get("groups")
+        if type(claims["iat"]) is not int:
+            raise ValueError("Invalid OIDC issue time")
+        return claims["sub"], claims.get("groups"), claims["iat"]

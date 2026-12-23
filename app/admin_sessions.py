@@ -15,6 +15,8 @@ _LOGIN_TTL = 300
 _SESSION_TTL = 1800
 _MAX_PENDING = 256
 _MAX_SESSIONS = 256
+_ADMIN_RESERVE = 16
+_MAX_DECISIONS = 1024
 LOGIN_COOKIE = "__Host-ssf-login"
 SESSION_COOKIE = "__Host-ssf-session"
 
@@ -56,6 +58,7 @@ def _matches(expected: str, supplied: str) -> bool:
 @dataclass(frozen=True, repr=False)
 class Login:
     expires: float
+    order: int
     state: str = field(default_factory=_random_value)
     nonce: str = field(default_factory=_random_value)
     verifier: str = field(default_factory=_random_value)
@@ -88,15 +91,20 @@ class Sessions:
         self.grants = grants
         self._pending: dict[str, Login] = {}
         self._active: dict[str, Session] = {}
+        self._order = 0
+        self._cutoff = 0
+        self._decisions: dict[str, tuple[int, int, float]] = {}
 
     def begin(self, response: Response, previous: str = "") -> Login:
         now = time.monotonic()
         self._pending.pop(previous, None)
         self._pending = {k: v for k, v in self._pending.items() if v.expires > now}
         if len(self._pending) >= _MAX_PENDING:
-            raise OverflowError("Too many pending sign-ins")
+            # New sign-ins must be able to displace abandoned challenges.
+            del self._pending[next(iter(self._pending))]
         browser = _random_value()
-        login = Login(now + _LOGIN_TTL)
+        self._order += 1
+        login = Login(now + _LOGIN_TTL, self._order)
         self._pending[browser] = login
         _set_cookie(response, LOGIN_COOKIE, browser, _LOGIN_TTL)
         return login
@@ -116,8 +124,28 @@ class Sessions:
         self._active.pop(current, None)
         return login
 
-    def establish(self, response: Response, *, subject: str, groups: object) -> Session | None:
+    def _accept_decision(self, subject: str, issued_at: int, login: Login, now: float) -> bool:
+        """Order verified grants by ID token iat and break same-second ties by sign-in order."""
+        if login.expires <= now or login.order <= self._cutoff:
+            return False
+        self._decisions = {k: v for k, v in self._decisions.items() if v[2] > now}
+        previous = self._decisions.get(subject)
+        if previous and (issued_at, login.order) <= previous[:2]:
+            return False
+        if not previous and len(self._decisions) >= _MAX_DECISIONS:
+            # Forgetting a denial must never revive an older in-flight grant.
+            self._cutoff = self._order
+            self._decisions.clear()
+        self._decisions[subject] = (issued_at, login.order, now + _LOGIN_TTL)
+        return True
+
+    def establish(
+        self, response: Response, *, subject: str, groups: object, issued_at: int, login: Login
+    ) -> Session | None:
         """Accept only claims from the configured provider after ID token validation."""
+        now = time.monotonic()
+        if not self._accept_decision(subject, issued_at, login, now):
+            return None
         _clear_cookie(response, LOGIN_COOKIE)
         role = self.grants.role(groups)
         # A fresh verified group claim supersedes stale grants in other browsers too.
@@ -125,9 +153,9 @@ class Sessions:
         if role is None or not subject.strip():
             _clear_cookie(response, SESSION_COOKIE)
             return None
-        now = time.monotonic()
         self._active = {k: v for k, v in self._active.items() if v.expires > now}
-        if len(self._active) >= _MAX_SESSIONS:
+        viewers = sum(s.role is Role.VIEWER for s in self._active.values())
+        if len(self._active) >= _MAX_SESSIONS or (role is Role.VIEWER and viewers >= _MAX_SESSIONS - _ADMIN_RESERVE):
             raise OverflowError("Too many active sessions")
         session_id = _random_value()
         session = Session(subject, role, now + _SESSION_TTL)

@@ -68,9 +68,17 @@ if both are present. There is no password or bearer-token fallback.
   online tools or support tickets.
 
 Login challenges expire after 5 minutes. Sessions expire after 30 minutes
-without renewal. Each is capped at 256 entries in memory per application.
-Restarting clears all sessions and challenges. A new login reevaluates grants
-and revokes stale roles for the same subject. Group changes at the provider
+without renewal. The worker holds up to 256 pending sign-ins. When full, a
+new attempt replaces the oldest pending one. Restart sign-in if that happens.
+Of the 256 active session slots, 16 are reserved for administrators. Restarting
+clears all sessions and challenges.
+
+A new login reevaluates grants and revokes stale roles for the same subject.
+The server orders verified role decisions, including denials, by ID token issue
+time and then by sign-in order within a second. The worker prunes subject and
+timing records older than five minutes on each verified callback. If 1,024 distinct
+subjects fill this history, pending sign-ins must restart so forgotten decisions
+cannot be reversed by delayed callbacks. Group changes at the provider
 are not pushed to the service. Restart to invalidate all sessions immediately.
 The browser receives only opaque Secure, HttpOnly, SameSite=Lax host cookies
 and a CSRF value for actions. The service discards provider tokens after validation.

@@ -206,6 +206,7 @@ def test_login_pkce_session_logout_and_machine_isolation(browser, provider, capl
         {"nonce": "wrong"},
         {"exp": 1},
         {"iat": 9999999999},
+        {"iat": "100"},
         {"sub": 1},
         {"sub": " "},
     ],
@@ -312,8 +313,6 @@ def test_apple_handoff_requires_initiating_session_and_valid_csrf(browser, provi
 def test_capacity_failures(browser, provider, monkeypatch):
     monkeypatch.setattr(admin_sessions, "_MAX_SESSIONS", 0)
     assert provider.login(browser).status_code == 503
-    monkeypatch.setattr(admin_sessions, "_MAX_PENDING", 0)
-    assert browser.get(CONSOLE + "/login").status_code == 503
 
 
 def test_unusable_discovery_document_fails_closed(browser, provider, monkeypatch):

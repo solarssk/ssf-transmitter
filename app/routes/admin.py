@@ -35,13 +35,13 @@ async def _finish_login(request: Request, provider: Provider, sessions: Sessions
     try:
         async with asyncio.timeout(20):
             client = await Client.discover(provider)
-            subject, groups = await client.exchange(code, pending)
+            subject, groups, issued_at = await client.exchange(code, pending)
     except Exception:
         logger.warning("Console identity validation failed")
         raise HTTPException(401, "Sign-in failed") from None
     response = RedirectResponse(landing, status_code=303)
     try:
-        session = sessions.establish(response, subject=subject, groups=groups)
+        session = sessions.establish(response, subject=subject, groups=groups, issued_at=issued_at, login=pending)
     except OverflowError:
         raise HTTPException(503, "Session capacity reached") from None
     if session is None:
@@ -82,10 +82,7 @@ def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> API
     @limiter.limit("10/minute")
     async def login(request: Request) -> Response:
         response = Response(status_code=303)
-        try:
-            pending = sessions.begin(response, request.cookies.get(LOGIN_COOKIE, ""))
-        except OverflowError:
-            raise HTTPException(503, "Sign-in capacity reached") from None
+        pending = sessions.begin(response, request.cookies.get(LOGIN_COOKIE, ""))
         try:
             async with asyncio.timeout(12):
                 client = await Client.discover(provider)
