@@ -8,7 +8,7 @@ import json
 import re
 import secrets
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from urllib.parse import urlsplit
 
 import aiosqlite
@@ -59,11 +59,11 @@ def proposed_provider(current: Provider, body: LoginCommand) -> Provider:
     secret = body.client_secret.get_secret_value() if body.client_secret else ""
     if not body.client_id.strip() or (changed and not secret.strip()):
         raise ValueError
-    return replace(
-        current,
+    return Provider(
         issuer=body.issuer,
         client_id=body.client_id,
         client_secret=secret or current.client_secret,
+        callback=current.callback,
         grants=Grants(body.admin_group, body.viewer_group),
     )
 
@@ -95,14 +95,8 @@ class Integrations:
                     raise ValueError
                 data = record["data"]
                 if key == "console.webhook":
-                    hook = Webhook(**data)
-                    if hook.mode not in ("hmac", "bearer") or not hook.credential or type(hook.enabled) is not bool:
-                        raise ValueError
-                    if hmac.compare_digest(hook.credential.encode(), self.cfg.ssf_management_token.encode()):
-                        raise ValueError
-                    self.webhook = hook
-                    self.overridden = True
-                elif self.provider:
+                    self._restore_webhook(Webhook(**data))
+                elif key == "console.oidc" and self.provider:
                     self.provider = proposed_provider(
                         self.provider,
                         LoginCommand(
@@ -113,8 +107,18 @@ class Integrations:
                             **data["grants"],
                         ),
                     )
+                else:
+                    raise ValueError
             except Exception:
                 raise RuntimeError("Cannot load encrypted console settings. Check the key and deployment.") from None
+
+    def _restore_webhook(self, hook: Webhook) -> None:
+        if hook.mode not in ("hmac", "bearer") or not hook.credential or type(hook.enabled) is not bool:
+            raise ValueError
+        if hmac.compare_digest(hook.credential.encode(), self.cfg.ssf_management_token.encode()):
+            raise ValueError
+        self.webhook = hook
+        self.overridden = True
 
     async def save(self, name: str, value: Webhook | Provider, revision: str, actor: str) -> None:
         async with self.lock:

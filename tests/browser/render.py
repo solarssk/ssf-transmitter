@@ -4,11 +4,11 @@ import runpy
 import sys
 from pathlib import Path
 
-from pytest import MonkeyPatch
+import pytest
 
 runpy.run_path("tests/conftest.py")
 m = runpy.run_path("tests/test_admin_oidc.py")
-mp = MonkeyPatch()
+mp = pytest.MonkeyPatch()
 prov = m["provider"].__wrapped__(mp, m["signing_key"].__wrapped__())
 c = m["browser"].__wrapped__(prov)
 pages = {}

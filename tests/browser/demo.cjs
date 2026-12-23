@@ -160,7 +160,7 @@ let html=screens.admin.body.replace('<body>','<body>'+toolbar+login)
 .replace(/href="https:[^"]+\/admin\/login"/g,'href="#directory"')
 .replace(/async function request[\s\S]*?const timestamp =/,offline+'\nconst timestamp =')
 .replace('const admin =','let admin =').replace('() => el("apple").submit()', '() => { authorized=true; refresh(); }')
-.replace('selectTab(location.hash.slice(1));\nrefresh();\n</script>',simulation+'\n</script>')
+.replace('selectTab(location.hash.slice(1));\nvoid refresh();\n</script>',simulation+'\n</script>')
 .replaceAll('ssf.theme','ssf.preview.theme');
 assert(html.includes('demoScene("setup");'));
 assert(!/name="csrf"|private-subject|test-client-secret|(?:src|href|action)="https?:|fetch\(|\.submit\(\)/.test(html));

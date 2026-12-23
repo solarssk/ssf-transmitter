@@ -171,11 +171,7 @@ async function operate(key, payload, message, endpoint = key) {
     unsaved.delete(key);
     formFor(key).querySelector('input[type="password"]').value = "";
     if (payload.action !== "verify" && endpoint !== "probe") {
-      if (!dirty()) {
-        settings = undefined;
-        editor.hidden = true;
-        if (el("authorize")) el("authorize").disabled = true;
-      }
+      if (!dirty()) invalidateSettings();
       await loadConnections(false);
       await refresh();
     }

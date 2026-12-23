@@ -700,9 +700,11 @@ def test_hook_rotation_persistence_and_local_probe(settings_client, provider, ca
     rows = asyncio.run(database.init_db())
     restored = Integrations(None, config.settings)
     restored.restore(rows, deployment_login=False, deployment_webhook=True)
-    assert restored.webhook.enabled and restored.webhook.mode == "hmac"
+    assert restored.webhook.enabled
+    assert restored.webhook.mode == "hmac"
     restored.restore(rows, deployment_login=False)
-    assert not restored.webhook.enabled and restored.webhook.credential == value
+    assert not restored.webhook.enabled
+    assert restored.webhook.credential == value
     assert value not in client.get(CONNECTIONS).text + caplog.text + str(rows)
     with pytest.raises(RuntimeError):
         restored.restore({"console.webhook": "broken"}, deployment_login=False)
@@ -776,6 +778,7 @@ def test_receiver_invalid_configuration_and_token_rotation(settings_client, prov
         return client.patch(RECEIVER, headers=headers, json={"revision": state["revision"], "action": action, **values})
 
     proposal = {"audience": "apple", "endpoint": "https://receiver.example.org/events"}
+    assert send("verify").status_code == 409
     for change in (
         {"audience": None},
         {"audience": " "},
@@ -792,6 +795,7 @@ def test_receiver_invalid_configuration_and_token_rotation(settings_client, prov
     push = AsyncMock(return_value=True)
     monkeypatch.setattr("app.routes.streams.push_verification_set", push)
     assert send("register", **proposal, events=events).status_code == 200
+    assert send("register", **proposal, events=events).status_code == 409
     assert send("edit", audience="apple", events=events, token="replacement").status_code == 200
     assert send("verify").status_code == 200
     assert push.await_args.args[0].endpoint_token == "replacement"
@@ -872,3 +876,18 @@ def test_receiver_queue_changes_during_verification(settings_client, provider, m
     updated = client.get(CONNECTIONS).json()["receiver"]
     assert updated["audience"] == "apple"
     assert updated["pending"] == 1
+
+
+def test_trial_rejects_replaced_admin_session(settings_client, provider):
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    data = client.get(CONNECTIONS).json()["oidc"]
+    del data["callback"]
+    attempt = client.patch(TRIAL, json=data, headers=headers)
+    state = parse_qs(urlsplit(attempt.json()["url"]).query)["state"][0]
+    other = TestClient(client.app, base_url=ORIGIN, follow_redirects=False)
+    assert provider.login(other).status_code == 303
+    client.cookies.delete(SESSION_COOKIE)
+    client.cookies.set(SESSION_COOKIE, other.cookies.get(SESSION_COOKIE))
+    assert client.get(CALLBACK, params={"code": "private-code", "state": state}).status_code == 403
+    assert len(provider.exchanges) == 2

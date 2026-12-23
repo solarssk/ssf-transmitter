@@ -116,43 +116,50 @@ def _candidate(current: database.Stream | None, body: ReceiverCommand) -> databa
     )
 
 
+async def _verify_receiver(state: Integrations, candidate: database.Stream) -> None:
+    await asyncio.to_thread(
+        validate_receiver_endpoint_url,
+        candidate.endpoint_url,
+        allowed_hosts=state.cfg.ssf_allowed_receiver_hosts or None,
+    )
+    if not await streams.push_verification_set(candidate):
+        raise HTTPException(502, "Verification failed")
+
+
 async def _apply_receiver(state: Integrations, actor: Session, body: ReceiverCommand) -> None:
     stream, pending, revision = await _current()
     action = body.action
-    if revision != body.revision or (action == "register") != (stream is None):
+    if revision != body.revision:
         raise database.StreamChangedError
     destructive = action in {"register", "edit", "delete"}
     if destructive and (pending != body.pending or ((pending or action == "delete") and not body.confirm)):
         raise database.StreamChangedError
     edit = database.ConsoleEdit(stream, pending if destructive else None, actor.subject, action)
-    if action in {"verify", "register", "edit", "resume"}:
-        candidate = _candidate(stream, body) if action in {"register", "edit"} else stream
-        if not candidate:
-            raise ValueError
-        await asyncio.to_thread(
-            validate_receiver_endpoint_url,
-            candidate.endpoint_url,
-            allowed_hosts=state.cfg.ssf_allowed_receiver_hosts or None,
-        )
-        if not await streams.push_verification_set(candidate):
-            raise HTTPException(502, "Verification failed")
+    if stream is None:
+        if action != "register":
+            raise database.StreamChangedError
+        candidate = _candidate(None, body)
+        await _verify_receiver(state, candidate)
+        await database.save_stream(candidate, require_empty=True, edit=edit)
+        return
+    if action == "register":
+        raise database.StreamChangedError
+    if action == "edit":
+        candidate = _candidate(stream, body)
+        await _verify_receiver(state, candidate)
+        patch: dict[str, Any] = {
+            "aud": candidate.aud,
+            "events_requested": candidate.events_requested,
+            "endpoint_url": candidate.endpoint_url,
+        }
+        if body.token and body.token.get_secret_value():
+            patch["delivery"] = {"endpoint_url_token": candidate.endpoint_token}
+        await database.update_stream(patch, expected_id=stream.stream_id, edit=edit)
+        return
+    if action in {"verify", "resume"}:
+        await _verify_receiver(state, stream)
         if action == "verify":
             return
-        if not stream:
-            await database.save_stream(candidate, require_empty=True, edit=edit)
-            return
-        if action == "edit":
-            patch: dict[str, Any] = {
-                "aud": candidate.aud,
-                "events_requested": candidate.events_requested,
-                "endpoint_url": candidate.endpoint_url,
-            }
-            if body.token and body.token.get_secret_value():
-                patch["delivery"] = {"endpoint_url_token": candidate.endpoint_token}
-            await database.update_stream(patch, expected_id=stream.stream_id, edit=edit)
-            return
-    if not stream:
-        raise database.StreamChangedError
     if action == "delete":
         await database.delete_stream_by_id(stream.stream_id, edit=edit)
     else:

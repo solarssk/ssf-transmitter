@@ -51,10 +51,12 @@ def test_switch_to_sibling_issuer_and_keep_secret_for_group_change():
         admin_group="admins",
     )
     selected = proposed_provider(provider, command)
-    assert selected.issuer == command.issuer and selected.client_secret == "replacement"
+    assert selected.issuer == command.issuer
+    assert selected.client_secret == "replacement"
     update = command.model_copy(update={"issuer": provider.issuer, "client_secret": None, "admin_group": "new"})
     selected = proposed_provider(provider, update)
-    assert selected.client_secret == "secret" and selected.grants.admin_group == "new"
+    assert selected.client_secret == "secret"
+    assert selected.grants.admin_group == "new"
 
 
 @pytest.mark.parametrize(
@@ -88,3 +90,10 @@ def test_reject_invalid_webhook_credentials(key):
     state = Webhook.initial(replace(settings, ssf_webhook_auth_mode="hmac"))
     with pytest.raises(ValueError):
         state.updated(WebhookCommand(revision="revision", mode="hmac", credential=key, enabled=True), settings)
+
+
+def test_restore_rejects_unknown_encrypted_record():
+    state = Integrations(_provider(), settings)
+    cipher = encrypt_sensitive_data(json.dumps({"key": "console.unknown", "data": {}}))
+    with pytest.raises(RuntimeError):
+        state.restore({"console.unknown": cipher}, deployment_login=False)

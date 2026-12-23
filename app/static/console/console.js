@@ -5,7 +5,7 @@ const text = (id, value) => { el(id).textContent = value; };
 const workspace = el("workspace");
 const admin = workspace.dataset.admin === "true";
 const allTabs = Array.from(document.querySelectorAll('[role="tab"]'));
-for (const tab of allTabs) tab.hidden = !admin && tab.hasAttribute("data-manage");
+for (const tab of allTabs) tab.hidden = !admin && Object.hasOwn(tab.dataset, "manage");
 let tabs = allTabs.filter(tab => !tab.hidden);
 const review = el("review");
 const editor = el("editor");
@@ -47,7 +47,7 @@ function selectTab(name) {
     directory:"Manage Apple directory synchronization.",
     access:"Manage console authentication and access groups."
   }[active.getAttribute("aria-controls")]);
-  if (!el("directory").hidden && admin && !settings && !expired && snapshot) loadSettings();
+  if (!el("directory").hidden && admin && !settings && !expired && snapshot) void loadSettings();
 }
 for (const [index, tab] of tabs.entries()) {
   tab.onclick = () => {
@@ -104,7 +104,7 @@ async function request(endpoint, changes) {
   }
   const response = await fetch(workspace.dataset[endpoint], options);
   if (response.status === 401) endSession();
-  if (!response.ok) throw Object.assign(new Error(), {status: response.status});
+  if (!response.ok) throw Object.assign(new Error("Console request failed"), {status: response.status});
   return response.json();
 }
 
@@ -224,7 +224,7 @@ async function refresh() {
     if (admin && !operating && !review.open) await loadConnections(first);
     el("snapshot").hidden = false;
     if (admin && !el("directory").hidden && !dirty() && !saving && !review.open) {
-      loadSettings();
+      await loadSettings();
     }
   } catch {
     if (expired) return;
@@ -266,6 +266,12 @@ function changes() {
     settings.sources[field] !== "environment" && settings.values[field] !== value));
 }
 function dirty() { return Object.keys(changes()).length > 0; }
+
+function invalidateSettings() {
+  settings = undefined;
+  editor.hidden = true;
+  if (el("authorize")) el("authorize").disabled = true;
+}
 
 function updateForm() {
   const hasGroup = scope.value === "group";
@@ -403,9 +409,9 @@ editor.onsubmit = event => {
     () => save({...patch, revision:settings.revision, confirm_scope:scopeChanged}));
 };
 el("discard").onclick = () => needsReload ? loadSettings() : populate(settings);
-el("reload").onclick = () => {
+el("reload").onclick = async () => {
   if (dirty()) confirmAction("Reload settings?", [], "This discards your unsaved changes.", "Reload", loadSettings);
-  else loadSettings();
+  else await loadSettings();
 };
 if (el("apple")) {
   el("apple").onsubmit = event => {
@@ -430,4 +436,4 @@ window.addEventListener("beforeunload", event => {
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 /* integrations */
 selectTab(location.hash.slice(1));
-refresh();
+void refresh();
