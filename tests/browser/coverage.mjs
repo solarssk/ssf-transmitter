@@ -14,11 +14,11 @@ const coverage = sources.map(source => source.split("\n").map(() => 0));
 const root = "/shared-signals/admin";
 const now = Math.floor(Date.now()/1000);
 const events = ["https://schemas.openid.net/secevent/caep/event-type/credential-change", "https://schemas.openid.net/secevent/ssf/event-type/verification"];
-const completed = {status:"ok",created:2,updated:1,skipped:0,conflicts:0,errors:0};
+const completed = {history_recorded:true,status:"ok",created:2,updated:1,skipped:0,conflicts:0,errors:0};
 const data = {
   queue:{revision:"1",pending:0,blocked:0,reasons:{}},
   diagnostics:{version:"beta",preflight_passed:true,signing_key:{kid:"public-key",algorithm:"RS256",count:1}},
-  sync:{busy:false,retry_after:0},
+  sync:{busy:false,retry_after:0,authorization_revision:"a".repeat(64)},
   receiver:{revision:"1",pending:0,host:"",status:null,audience:"",supported:events,events},
   webhook:{revision:"1",mode:"bearer",enabled:true,url:"https://ssf.example.test/webhook/authentik",sequence:0,received:null},
   oidc:{revision:"1",issuer:"https://id.example.test/application/o/console/",client_id:"console",admin_group:"admins",viewer_group:"viewers",callback:"https://ssf.example.test/admin/oidc/callback"}
@@ -98,6 +98,7 @@ const server = createServer(async (req,res)=>{
         data.queue.revision=String(Number(data.queue.revision)+1);
       }else if(route==="sync"){
         assert.equal(body.revision,String(settings.revision));
+        assert.equal(body.authorization_revision,data.sync.authorization_revision);
         actionResult=completed;
       }else if(route==="settings"){
         assert.equal(body.revision,settings.revision);
@@ -274,6 +275,10 @@ try{
   await click("discard-blocked");await confirm();await expectText("queue-result","1 deliveries discarded");
   await wait("!"+element("refresh")+".disabled");
   await tab("directory");await wait("!"+element("manual-sync")+".disabled");
+  const grant=data.sync.authorization_revision;
+  data.sync.authorization_revision=null;await click("refresh");await expectText("sync-availability","could not be verified");
+  assert(await js(element("manual-sync")+".disabled"));
+  data.sync.authorization_revision=grant;
   data.sync.busy=true;await click("refresh");await expectText("sync-availability","in progress");
   assert(await js(element("manual-sync")+".disabled"));
   data.sync.busy=false;data.sync.retry_after=60;
@@ -284,6 +289,13 @@ try{
   await click("manual-sync");await confirm();await expectText("manual-sync-result","Rate limited");
   await wait("!"+element("manual-sync")+".disabled");
   await click("manual-sync");await confirm();await expectText("manual-sync-result","Complete");
+  await wait("!"+element("manual-sync")+".disabled");
+  completed.history_recorded=false;
+  await click("manual-sync");await confirm();await expectText("manual-sync-result","History not saved");
+  completed.history_recorded=true;
+  await wait("!"+element("manual-sync")+".disabled");
+  failure={route:"sync",method:"PATCH",status:503};
+  await click("manual-sync");await confirm();await expectText("manual-sync-result","Outcome unknown");
   await wait("!"+element("refresh")+".disabled");
   await tab("overview");await expectText("key-id","public-key");
   data.diagnostics.signing_key=null;data.diagnostics.preflight_passed=false;

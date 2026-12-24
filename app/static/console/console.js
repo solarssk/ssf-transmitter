@@ -96,8 +96,7 @@ function endSession() {
 }
 
 async function request(endpoint, changes) {
-  const options = {cache: "no-store", redirect: "error", signal: AbortSignal.timeout(25000)};
-  if (endpoint === "sync") delete options.signal;
+  const options = {cache: "no-store", redirect: "error", signal: AbortSignal.timeout(endpoint === "sync" ? 300000 : 25000)};
   if (changes) {
     options.method = "PATCH";
     options.headers = {"Content-Type": "application/json", "X-CSRF-Token": el("logout").elements.csrf.value};

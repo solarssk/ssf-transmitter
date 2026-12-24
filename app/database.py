@@ -292,8 +292,23 @@ async def init_db() -> dict[str, str]:
               attempts INTEGER NOT NULL DEFAULT 0,
               next_attempt_at INTEGER NOT NULL,
               status TEXT NOT NULL DEFAULT 'pending',
-              last_error TEXT
+              last_error TEXT,
+              recovery_generation INTEGER NOT NULL DEFAULT 0
             )
+            """
+        )
+        columns = await db.execute_fetchall("PRAGMA table_info(set_outbox)")
+        if not any(column[1] == "recovery_generation" for column in columns):
+            await db.execute("ALTER TABLE set_outbox ADD COLUMN recovery_generation INTEGER NOT NULL DEFAULT 0")
+        # A requeued and subsequently blocked row must not recreate an old confirmation.
+        await db.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS set_outbox_recovery_generation
+            AFTER UPDATE OF status ON set_outbox
+            WHEN OLD.status != NEW.status
+            BEGIN
+                UPDATE set_outbox SET recovery_generation = OLD.recovery_generation + 1 WHERE id = NEW.id;
+            END
             """
         )
         await db.execute(
@@ -713,12 +728,13 @@ def _blocked_reason(reason: str | None) -> str:
 
 async def _queue_recovery(db: aiosqlite.Connection) -> QueueRecovery:
     rows = await db.execute_fetchall(
-        "SELECT id, status, last_error FROM set_outbox WHERE status IN ('pending', 'blocked') ORDER BY id"
+        "SELECT id, status, last_error, recovery_generation FROM set_outbox "
+        "WHERE status IN ('pending', 'blocked') ORDER BY id"
     )
-    revision = hmac.digest(_queue_revision_key, json.dumps([(r[0], r[1]) for r in rows]).encode(), "sha256").hex()
+    revision = hmac.digest(_queue_revision_key, json.dumps([(r[0], r[1], r[3]) for r in rows]).encode(), "sha256").hex()
     reasons: dict[str, int] = {}
     pending = 0
-    for _, status, error in rows:
+    for _, status, error, _ in rows:
         if status == "pending":
             pending += 1
         else:

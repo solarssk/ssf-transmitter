@@ -27,12 +27,14 @@ import json
 import logging
 import math
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from typing import Any, Literal, TypeGuard
 from urllib.parse import quote
 
 import httpx
+from fastapi import HTTPException
 
 from app.config import settings
 from app.runtime_settings import active_options
@@ -1123,7 +1125,9 @@ def _log_sync_summary(result: SyncResult) -> None:
         )
 
 
-async def sync_users(access_token: str, scim_users: list[dict] | SourceDirectory) -> SyncResult:
+async def sync_users(
+    access_token: str, scim_users: list[dict] | SourceDirectory, *, authorize_write: Callable[[], None] | None = None
+) -> SyncResult:
     """Upsert Authentik users into Apple Business Manager."""
     excluded = 0
     if isinstance(scim_users, SourceDirectory):
@@ -1137,7 +1141,7 @@ async def sync_users(access_token: str, scim_users: list[dict] | SourceDirectory
         result.retry_after_seconds = retry_after
     else:
         try:
-            await _sync_users(access_token, scim_users, result)
+            await _sync_users(access_token, scim_users, result, authorize_write)
         except _AppleSyncStopped as exc:
             result.errors += 1
             result.stopped_reason = exc.reason
@@ -1147,7 +1151,24 @@ async def sync_users(access_token: str, scim_users: list[dict] | SourceDirectory
     return result
 
 
-async def _sync_users(access_token: str, scim_users: list[dict], result: SyncResult) -> None:
+def _write_authorization_hook(authorize_write: Callable[[], None]) -> Callable[[httpx.Request], Awaitable[None]]:
+    async def check_request(request: httpx.Request) -> None:
+        # HTTPX calls this immediately before dispatch, including recovery writes.
+        if request.method != "GET":
+            try:
+                authorize_write()
+            except HTTPException:
+                raise _AppleSyncStopped("session_revoked") from None
+
+    return check_request
+
+
+async def _sync_users(
+    access_token: str,
+    scim_users: list[dict],
+    result: SyncResult,
+    authorize_write: Callable[[], None] | None,
+) -> None:
     """Read the directory and reconcile users until a connection-wide failure."""
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -1156,6 +1177,8 @@ async def _sync_users(access_token: str, scim_users: list[dict], result: SyncRes
     }
 
     async with httpx.AsyncClient(timeout=30.0) as client:
+        if authorize_write is not None:
+            client.event_hooks["request"].append(_write_authorization_hook(authorize_write))
         filtered = False
         try:
             by_ext_id, by_username = await _get_existing_users(client, headers)

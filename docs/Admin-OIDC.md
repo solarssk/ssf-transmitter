@@ -115,8 +115,8 @@ Open **Deliveries → Queue recovery** to retry blocked events after correcting 
 receiver or restoring the encryption key. The panel groups failures by safe
 categories (key, invalid event, receiver or other), without exposing SETs or
 receiver response bodies. Discarding pending or blocked events is irreversible.
-Review the counts and confirm the action; changes to queue membership invalidate
-the confirmation. Recovery actions are recorded in the settings audit history.
+Review the counts and confirm the action; changes to queue membership or a
+blocked delivery being retried and blocked again invalidate the confirmation. Recovery actions are recorded in the settings audit history.
 The [management API](API.md#get-ssfdeliverystatus) remains available for automation.
 
 ### Manage webhook intake
@@ -187,10 +187,16 @@ Change or remove that variable and restart the service. Removing it can
 reactivate an older database override. Check the effective scope again.
 Authorization uses the saved settings and starts a sync. Save or discard
 pending edits first. **Sync now** uses the saved scope and update mode, and
-requires confirmation. It is unavailable while settings are unsaved, an Apple
+requires confirmation of the current Apple authorization and settings. A new Apple
+grant invalidates an outstanding confirmation. It is unavailable while settings are unsaved, an Apple
 operation is in progress, or Apple has imposed a cooldown. Refresh the panel
 for the current cooldown and authorization status. The result and redacted
-history distinguish completed, partial and failed runs.
+history distinguish completed, partial and failed runs. The console checks the
+operator session before every Apple write; a revoked session stops further writes
+but cannot undo requests already dispatched. If a browser request times out after
+five minutes or loses its connection, its outcome is unknown. A result marked
+**History not saved** means the live outcome was received but could not be persisted.
+In both cases review Apple Business Manager and the refreshed history before retrying.
 
 ## Reading the status
 

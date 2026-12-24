@@ -1162,6 +1162,10 @@ def test_console_recovery_permission_and_diagnostics(settings_client, provider, 
 
 
 def test_console_manual_sync(settings_client, provider, monkeypatch):
+    import sqlite3
+
+    from app import database
+    from app import history as sync_history
     from app.routes import console
     from app.scim.apple import SyncResult
 
@@ -1175,22 +1179,122 @@ def test_console_manual_sync(settings_client, provider, monkeypatch):
     monkeypatch.setattr(apple_scim, "get_users", users)
     monkeypatch.setattr(apple_scim, "sync_users", reconcile)
     revision = str(client.get(SETTINGS_URL).json()["revision"])
-    assert client.patch(url, headers=headers, json={"revision": "999"}).status_code == 409
+    grant = client.get(CONNECTIONS).json()["sync"]["authorization_revision"]
+    command = {"revision": revision, "authorization_revision": grant}
+    assert client.patch(url, headers=headers, json={**command, "revision": "999"}).status_code == 409
+    with sqlite3.connect(database.settings.database_path) as db:
+        db.execute(
+            "INSERT INTO runtime_settings (key,value,updated_at) VALUES ('apple.authorization','private-grant',1)"
+        )
+    assert client.patch(url, headers=headers, json=command).status_code == 409
+    assert client.get(SETTINGS_URL).json()["revision"] == int(revision)
+    command["authorization_revision"] = client.get(CONNECTIONS).json()["sync"]["authorization_revision"]
+    assert command["authorization_revision"] != grant
+    assert "private-grant" not in str(command)
     token.assert_not_called()
     monkeypatch.setattr(console, "sync_retry_after", lambda: 60)
-    response = client.patch(url, headers=headers, json={"revision": revision})
+    response = client.patch(url, headers=headers, json=command)
     assert response.status_code == 429
     assert response.headers["Retry-After"] == "60"
     token.assert_not_called()
     monkeypatch.setattr(console, "sync_retry_after", lambda: 0)
     token.return_value = None
-    assert client.patch(url, headers=headers, json={"revision": revision}).status_code == 409
+    assert client.patch(url, headers=headers, json=command).status_code == 409
     token.return_value = "private-access-token"
-    response = client.patch(url, headers=headers, json={"revision": revision})
+    response = client.patch(url, headers=headers, json=command)
     assert response.status_code == 200
     assert response.json()["created"] == 1
     assert "private-" not in response.text
-    reconcile.assert_awaited_once_with("private-access-token", [{"userName": "private-user@example.test"}])
+    assert response.json()["history_recorded"] is True
+    args, kwargs = reconcile.await_args
+    assert args == ("private-access-token", [{"userName": "private-user@example.test"}])
+    assert callable(kwargs["authorize_write"])
+    assert reconcile.await_count == 1
     history = client.get(CONSOLE + "/overview").json()["syncs"]
     assert history[0][1]["created"] == 1
     assert history[0][1]["trigger"] == "manual"
+
+    async def unavailable(*args, **kwargs):
+        raise sqlite3.OperationalError("history unavailable")
+
+    monkeypatch.setattr(sync_history, "_append", unavailable)
+    response = client.patch(url, headers=headers, json=command)
+    assert response.status_code == 200
+    assert response.json()["history_recorded"] is False
+    assert response.json()["created"] == 1
+    assert client.get(CONSOLE + "/overview").json()["syncs"] == history
+
+    async def unidentified(run):
+        run.authorization_id = ""
+
+    monkeypatch.setattr(sync_history.SyncRun, "bind_authorization", unidentified)
+    assert client.get(CONNECTIONS).json()["sync"]["authorization_revision"] is None
+    assert client.patch(url, headers=headers, json=command).status_code == 409
+
+
+def test_queue_review_cannot_be_reused_after_reblocking(settings_client, provider):
+    import asyncio
+    import sqlite3
+
+    from app import database
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    _queue_rows(("blocked", "payload_invalid"))
+    revision = client.get(CONNECTIONS).json()["queue"]["revision"]
+    with sqlite3.connect(database.settings.database_path) as db:
+        item_id = db.execute("SELECT id FROM set_outbox").fetchone()[0]
+    command = {"action": "retry_blocked", "revision": revision, "confirm": True}
+    assert client.patch(CONSOLE + "/queue", headers=headers, json=command).status_code == 200
+    asyncio.run(database.block_outbox_item(item_id, "payload_invalid"))
+    discard = {**command, "action": "discard_blocked"}
+    assert client.patch(CONSOLE + "/queue", headers=headers, json=discard).status_code == 409
+    fresh = client.get(CONNECTIONS).json()["queue"]["revision"]
+    assert fresh != revision
+    assert asyncio.run(database.requeue_blocked_outbox()) == 1
+    asyncio.run(database.block_outbox_item(item_id, "payload_invalid"))
+    assert client.patch(CONSOLE + "/queue", headers=headers, json={**discard, "revision": fresh}).status_code == 409
+    assert asyncio.run(database.read_queue_recovery()).blocked == 1
+
+
+def test_console_sync_revocation_preserves_partial_history(settings_client, provider, monkeypatch):
+    import asyncio
+
+    from httpx._client import AsyncClient
+    from starlette.responses import Response
+
+    from app.history import recent_syncs
+    from app.scim import apple
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    cookie = client.cookies.get(SESSION_COOKIE)
+    grant = client.get(CONNECTIONS).json()["sync"]["authorization_revision"]
+    revision = str(client.get(SETTINGS_URL).json()["revision"])
+    users = [
+        {"externalId": str(i), "userName": f"user{i}@example.test", "name": {"givenName": "Test"}, "active": True}
+        for i in range(3)
+    ]
+    writes = []
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"Resources": [], "totalResults": 0})
+        writes.append(request)
+        client.app.state.admin_sessions.logout(Response(), cookie, "")
+        return httpx.Response(201, json={})
+
+    monkeypatch.setattr(
+        apple.httpx, "AsyncClient", lambda timeout: AsyncClient(transport=httpx.MockTransport(handler), timeout=timeout)
+    )
+    monkeypatch.setattr(apple_scim, "get_valid_access_token", AsyncMock(return_value="private-token"))
+    monkeypatch.setattr(apple_scim, "get_users", AsyncMock(return_value=users))
+    response = client.patch(
+        CONSOLE + "/sync", headers=headers, json={"revision": revision, "authorization_revision": grant}
+    )
+    assert response.status_code == 401
+    assert len(writes) == 1
+    [(_, outcome)] = asyncio.run(recent_syncs())
+    assert outcome.status == "partial"
+    assert outcome.created == 1
+    assert outcome.reason == "stopped"

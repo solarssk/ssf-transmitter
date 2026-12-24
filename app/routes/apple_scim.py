@@ -375,7 +375,12 @@ async def sync() -> dict:
     return await run_manual_sync()
 
 
-async def run_manual_sync(*, authority: AdminWrite | None = None, expected_revision: int | None = None) -> dict:
+async def run_manual_sync(
+    *,
+    authority: AdminWrite | None = None,
+    expected_revision: int | None = None,
+    expected_authorization: str | None = None,
+) -> dict:
     """Shared sync operation; console authorization is checked after claiming the gate."""
     _require_scim_configured()
 
@@ -386,6 +391,8 @@ async def run_manual_sync(*, authority: AdminWrite | None = None, expected_revis
             await run.bind_authorization()
             if authority:
                 authority.check()
+                if run.authorization_revision is None or run.authorization_revision != expected_authorization:
+                    raise StaleRevision
             access_token = await get_valid_access_token()
             if not access_token:
                 raise HTTPException(
@@ -401,10 +408,14 @@ async def run_manual_sync(*, authority: AdminWrite | None = None, expected_revis
             run.stage = "reconciliation"
             if authority:
                 authority.check()
-            result = await sync_users(access_token, users)
+                result = await sync_users(access_token, users, authorize_write=authority.check)
+            else:
+                result = await sync_users(access_token, users)
             run.result = result
+            if authority:
+                authority.check()
     except StaleRevision:
-        raise HTTPException(409, "Settings changed; reload before syncing") from None
+        raise HTTPException(409, "Settings or Apple authorization changed; reload before syncing") from None
     except InvalidStoredSettings:
         raise HTTPException(status_code=503, detail="Invalid or unavailable SCIM settings") from None
     except AppleScimBusy as exc:
@@ -418,6 +429,7 @@ async def run_manual_sync(*, authority: AdminWrite | None = None, expected_revis
         ) from None
 
     return {
+        **({"history_recorded": run.history_recorded} if authority else {}),
         "status": result.status,
         "created": result.created,
         "updated": result.updated,

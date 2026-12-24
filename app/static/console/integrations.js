@@ -361,10 +361,11 @@ function updateSyncControls() {
   if (ready) {
     const busy = syncRunning || state.busy;
     let availability = "Ready to sync with saved settings.";
-    if (busy) availability = "Sync or authorization in progress.";
+    if (!state.authorization_revision) availability = "Apple authorization could not be verified. Refresh to try again.";
+    else if (busy) availability = "Sync or authorization in progress.";
     else if (state.retry_after) availability = "Apple cooldown · " + state.retry_after + " s remaining. Refresh to check again.";
     text("sync-availability", availability);
-    el("manual-sync").disabled = busy || !!state.retry_after || !settings || dirty() || saving || loadingSettings || needsReload || !!unsaved.size || operating;
+    el("manual-sync").disabled = !state.authorization_revision || busy || !!state.retry_after || !settings || dirty() || saving || loadingSettings || needsReload || !!unsaved.size || operating;
     if (el("authorize")) el("authorize").disabled = busy || dirty() || saving || loadingSettings || !settings || needsReload;
   }
 }
@@ -395,16 +396,16 @@ for (const [id, action] of Object.entries(queueActions)) {
       () => recoverQueue(action, queue.revision));
   };
 }
-async function startManualSync(revision) {
+async function startManualSync(revision, authorizationRevision) {
   syncRunning = true;
   updateRecoveryControls();
   text("manual-sync-result", "Sync in progress…");
   try {
-    const result = await request("sync", {revision:String(revision)});
-    text("manual-sync-result", (outcomes[result.status] || "Finished") + " · " + result.created + " created · " + result.updated + " updated · " + result.skipped + " skipped");
+    const result = await request("sync", {revision:String(revision), authorization_revision:authorizationRevision});
+    text("manual-sync-result", (outcomes[result.status] || "Finished") + " · " + result.created + " created · " + result.updated + " updated · " + result.skipped + " skipped" + (result.history_recorded ? "" : " · History not saved. Previous history may be outdated."));
   } catch (error) {
-    text("manual-sync-result", ({409:"Settings changed, Apple authorization is missing or another operation is running. Refresh and check the connection.",
-      429:"Rate limited. Refresh to check the cooldown.", 502:"Directory sync failed. Check sync history."})[error.status] || "Sync could not be confirmed. Refresh to check history.");
+    text("manual-sync-result", ({409:"Settings or Apple authorization changed, authorization is missing or another operation is running. Refresh and check the connection.",
+      429:"Rate limited. Refresh to check the cooldown.", 502:"Directory sync failed. History may be outdated. Check Apple Business Manager before retrying."})[error.status] || "Outcome unknown. The sync may still run and history may be outdated. Check Apple Business Manager before retrying.");
   } finally {
     syncRunning = false;
     await refresh();
@@ -414,7 +415,8 @@ async function startManualSync(revision) {
 el("manual-sync").onclick = () => {
   if (el("manual-sync").disabled) return;
   const revision = settings.revision;
+  const authorizationRevision = connections.sync.authorization_revision;
   confirmAction("Sync directory now?", ["Users to sync · " + describe("group_id", settings.values.group_id),
     "Account updates · " + describe("update_mode", settings.values.update_mode)],
-    "This starts a reconciliation using saved settings and may change Apple accounts.", "Sync now", () => startManualSync(revision));
+    "This may change Apple accounts using the current authorization and saved settings. If your session ends, writes already sent cannot be undone.", "Sync now", () => startManualSync(revision, authorizationRevision));
 };

@@ -27,6 +27,7 @@ from app.admin_sessions import (
 )
 from app.crypto import load_jwks
 from app.events.mapper import map_authentik_event
+from app.history import SyncRun
 from app.models import (
     SUPPORTED_EVENT_URIS,
     ConsoleCommand,
@@ -89,10 +90,16 @@ async def connections(request: Request) -> dict[str, Any]:
     if not provider:
         raise HTTPException(503, "Login unavailable")
     stream, pending, revision = await _current()
+    grant = SyncRun()
+    await grant.bind_authorization()
     return {
         "queue": await database.read_queue_recovery(),
         "diagnostics": _diagnostics(request),
-        "sync": {"busy": sync_busy(), "retry_after": sync_retry_after()},
+        "sync": {
+            "busy": sync_busy(),
+            "retry_after": sync_retry_after(),
+            "authorization_revision": grant.authorization_revision,
+        },
         "receiver": {
             "revision": revision,
             "pending": pending,
@@ -179,7 +186,11 @@ async def manual_sync(request: Request) -> dict[str, Any]:
     actor, command = await _command(request, SyncCommand)
     if cooldown := sync_retry_after():
         raise HTTPException(429, "Apple rate limit cooldown", headers={"Retry-After": str(cooldown)})
-    return await run_manual_sync(authority=AdminWrite(request, actor), expected_revision=int(command.revision))
+    return await run_manual_sync(
+        authority=AdminWrite(request, actor),
+        expected_revision=int(command.revision),
+        expected_authorization=command.authorization_revision,
+    )
 
 
 def _candidate(current: database.Stream | None, body: ReceiverCommand) -> database.Stream:

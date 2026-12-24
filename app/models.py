@@ -189,6 +189,7 @@ class QueueCommand(ConsoleCommand):
 
 class SyncCommand(ConsoleCommand):
     revision: str = Field(pattern=r"^[0-9]{1,19}$")
+    authorization_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class WebhookCommand(ConsoleCommand):
