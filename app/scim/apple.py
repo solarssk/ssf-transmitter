@@ -1126,7 +1126,10 @@ def _log_sync_summary(result: SyncResult) -> None:
 
 
 async def sync_users(
-    access_token: str, scim_users: list[dict] | SourceDirectory, *, authorize_write: Callable[[], None] | None = None
+    access_token: str,
+    scim_users: list[dict] | SourceDirectory,
+    *,
+    authorize_write: Callable[[], Awaitable[None]] | None = None,
 ) -> SyncResult:
     """Upsert Authentik users into Apple Business Manager."""
     excluded = 0
@@ -1151,12 +1154,14 @@ async def sync_users(
     return result
 
 
-def _write_authorization_hook(authorize_write: Callable[[], None]) -> Callable[[httpx.Request], Awaitable[None]]:
+def _write_authorization_hook(
+    authorize_write: Callable[[], Awaitable[None]],
+) -> Callable[[httpx.Request], Awaitable[None]]:
     async def check_request(request: httpx.Request) -> None:
         # HTTPX calls this immediately before dispatch, including recovery writes.
         if request.method != "GET":
             try:
-                authorize_write()
+                await authorize_write()
             except HTTPException:
                 raise _AppleSyncStopped("session_revoked") from None
 
@@ -1167,7 +1172,7 @@ async def _sync_users(
     access_token: str,
     scim_users: list[dict],
     result: SyncResult,
-    authorize_write: Callable[[], None] | None,
+    authorize_write: Callable[[], Awaitable[None]] | None,
 ) -> None:
     """Read the directory and reconcile users until a connection-wide failure."""
     headers = {

@@ -33,7 +33,7 @@ from fastapi.responses import RedirectResponse
 from app.admin_sessions import AdminWrite, Role, require_session
 from app.auth import require_management_auth
 from app.config import settings
-from app.history import track_sync
+from app.history import SyncRun, track_sync
 from app.routes.root import wants_html
 from app.runtime_settings import InvalidStoredSettings, StaleRevision, directory_sync
 from app.scim.apple import AppleUserListError, sync_users
@@ -375,6 +375,13 @@ async def sync() -> dict:
     return await run_manual_sync()
 
 
+def _check_reviewed_grant(run: SyncRun, authority: AdminWrite | None, expected_authorization: str | None) -> None:
+    if authority:
+        authority.check()
+        if run.authorization_revision is None or run.authorization_revision != expected_authorization:
+            raise StaleRevision
+
+
 async def run_manual_sync(
     *,
     authority: AdminWrite | None = None,
@@ -389,10 +396,7 @@ async def run_manual_sync(
             if authority:
                 authority.check()
             await run.bind_authorization()
-            if authority:
-                authority.check()
-                if run.authorization_revision is None or run.authorization_revision != expected_authorization:
-                    raise StaleRevision
+            _check_reviewed_grant(run, authority, expected_authorization)
             access_token = await get_valid_access_token()
             if not access_token:
                 raise HTTPException(
@@ -408,7 +412,7 @@ async def run_manual_sync(
             run.stage = "reconciliation"
             if authority:
                 authority.check()
-                result = await sync_users(access_token, users, authorize_write=authority.check)
+                result = await sync_users(access_token, users, authorize_write=authority.check_before_dispatch)
             else:
                 result = await sync_users(access_token, users)
             run.result = result

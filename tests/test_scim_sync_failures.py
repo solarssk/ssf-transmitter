@@ -185,7 +185,7 @@ async def test_revoked_console_session_stops_later_apple_writes(monkeypatch):
 
     writes = []
 
-    def authorize():
+    async def authorize():
         if writes:
             raise HTTPException(401, "Session ended")
 
