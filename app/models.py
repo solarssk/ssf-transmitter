@@ -8,7 +8,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, SecretStr, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, field_validator
 
 # ---------------------------------------------------------------------------
 # Supported values
@@ -180,6 +180,15 @@ class ReceiverCommand(ConsoleCommand):
     token: SecretStr | None = None
     events: list[str] | None = None
     confirm: bool = False
+
+
+class QueueCommand(ConsoleCommand):
+    action: Literal["retry_blocked", "discard_blocked", "discard_pending"]
+    confirm: bool
+
+
+class SyncCommand(ConsoleCommand):
+    revision: str = Field(pattern=r"^[0-9]{1,19}$")
 
 
 class WebhookCommand(ConsoleCommand):

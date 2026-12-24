@@ -13,6 +13,9 @@ function initialData(ready) {
     receiver:{revision:"1",pending:0,host:ready?"receiver.example.org":"",status:ready?"enabled":null,
       audience:ready?"https://receiver.example.org":"",supported,events:supported},
     webhook:{revision:"1",mode:"bearer",enabled:true,url:"https://ssf.example.org/webhook/authentik",sequence:0,received:ready?sampleTime-250:null},
+    queue:{revision:"1",pending:0,blocked:0,reasons:{}},
+    diagnostics:{version:"1.0.0-beta (preview)",preflight_passed:true,signing_key:{kid:"sample-key-id",algorithm:"RS256",count:1}},
+    sync:{busy:false,retry_after:0},
     oidc:{revision:"1",issuer:"https://sso.example.org/application/o/ssf/",client_id:"ssf-console",
       admin_group:"ssf-admins",viewer_group:"ssf-viewers",callback:"https://ssf.example.org/admin/oidc/callback"}
   };
@@ -46,6 +49,14 @@ async function request(endpoint, changes) {
     Object.assign(demoData.webhook,{enabled:changes.enabled,mode:changes.mode,received:null});return {ok:true};
   }
   if(endpoint==="probe")return {ok:true};
+  if(endpoint==="sync")return completed;
+  if(endpoint==="queue"){
+    const queue=demoData.queue;
+    const field=changes.action==="discard_pending"?"pending":"blocked";
+    const affected=queue[field];queue[field]=0;
+    if(field==="blocked")queue.reasons={};
+    return {affected};
+  }
   if(endpoint==="oidc"){
     for(const k of ["issuer","client_id","admin_group","viewer_group"])demoData.oidc[k]=changes[k];
     return {ok:true};

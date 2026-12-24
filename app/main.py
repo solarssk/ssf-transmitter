@@ -134,6 +134,7 @@ async def lifespan(app: FastAPI):
     if integrations.provider:
         app.state.admin_sessions.grants = integrations.provider.grants
     quarantine_undecryptable_receiver_tokens()
+    app.state.preflight_passed = True
 
     set_delivery_stop = asyncio.Event()
     set_delivery_task = asyncio.create_task(delivery_loop(set_delivery_stop))

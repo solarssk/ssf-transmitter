@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import os
+import secrets
 import time
 import uuid
 from dataclasses import dataclass
@@ -24,13 +26,14 @@ from app.crypto import (
     encrypt_sensitive_data,
     encrypt_token,
 )
-from app.models import SUPPORTED_EVENT_URIS
+from app.models import SUPPORTED_EVENT_URIS, QueueCommand
 from app.security.log_sanitize import sanitize_for_log
 
 logger = logging.getLogger(__name__)
 
 MAX_OUTBOX_ITEMS = 10_000
 _BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
+_queue_revision_key = secrets.token_bytes(32)
 
 # Serializes stream mutations with each other and with outbox delivery, so
 # a completed pause, replacement, or queue discard cannot send stale items.
@@ -688,6 +691,70 @@ async def delete_pending_outbox() -> int:
         cursor = await db.execute("DELETE FROM set_outbox WHERE status = 'pending'")
         await db.commit()
     return cursor.rowcount
+
+
+@dataclass(frozen=True)
+class QueueRecovery:
+    revision: str
+    pending: int
+    blocked: int
+    reasons: dict[str, int]
+
+
+def _blocked_reason(reason: str | None) -> str:
+    if reason == "payload_decryption_failed":
+        return "key"
+    if reason == "payload_invalid":
+        return "invalid"
+    if reason and reason.startswith("receiver_"):
+        return "receiver"
+    return "other"
+
+
+async def _queue_recovery(db: aiosqlite.Connection) -> QueueRecovery:
+    rows = await db.execute_fetchall(
+        "SELECT id, status, last_error FROM set_outbox WHERE status IN ('pending', 'blocked') ORDER BY id"
+    )
+    revision = hmac.digest(_queue_revision_key, json.dumps([(r[0], r[1]) for r in rows]).encode(), "sha256").hex()
+    reasons: dict[str, int] = {}
+    pending = 0
+    for _, status, error in rows:
+        if status == "pending":
+            pending += 1
+        else:
+            category = _blocked_reason(error)
+            reasons[category] = reasons.get(category, 0) + 1
+    return QueueRecovery(revision, pending, sum(reasons.values()), reasons)
+
+
+async def read_queue_recovery() -> QueueRecovery:
+    async with aiosqlite.connect(settings.database_path) as db:
+        return await _queue_recovery(db)
+
+
+async def recover_queue(command: QueueCommand, authority: AdminWrite) -> int:
+    """Apply the exact reviewed queue snapshot and audit atomically under the delivery lock."""
+    from app.runtime_settings import audit_change
+
+    async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
+        await db.execute(_BEGIN_IMMEDIATE)
+        snapshot = await _queue_recovery(db)
+        if snapshot.revision != command.revision or not command.confirm:
+            raise StreamChangedError
+        if command.action == "retry_blocked":
+            cursor = await db.execute(
+                "UPDATE set_outbox SET status = 'pending', attempts = 0, next_attempt_at = ?, last_error = NULL "
+                "WHERE status = 'blocked'",
+                (int(time.time()),),
+            )
+        else:
+            status = "pending" if command.action == "discard_pending" else "blocked"
+            cursor = await db.execute("DELETE FROM set_outbox WHERE status = ?", (status,))
+        if not cursor.rowcount:
+            raise StreamChangedError
+        await audit_change(db, authority.actor.subject, ["queue." + command.action], int(time.time()))
+        await authority.commit(db)
+        return cursor.rowcount
 
 
 async def get_outbox_status() -> dict[str, int | None]:

@@ -144,12 +144,14 @@ def active_options() -> ScimOptions | None:
 
 
 @asynccontextmanager
-async def directory_sync(*, wait: bool = False) -> AsyncIterator[ScimOptions]:
+async def directory_sync(*, wait: bool = False, expected_revision: int | None = None) -> AsyncIterator[ScimOptions]:
     """Take a fresh snapshot after acquiring the gate, including for queued runs."""
     async with scim_operation(wait=wait):
-        options = (await read_settings()).values
-        with _active_options.set(options):
-            yield options
+        snapshot = await read_settings()
+        if expected_revision is not None and snapshot.revision != expected_revision:
+            raise StaleRevision
+        with _active_options.set(snapshot.values):
+            yield snapshot.values
 
 
 def preview(current: Snapshot, changes: dict[str, object]) -> Snapshot:

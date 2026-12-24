@@ -14,7 +14,7 @@ import aiosqlite
 from pydantic import BaseModel, ConfigDict
 
 from app import database
-from app.runtime_settings import InvalidStoredSettings
+from app.runtime_settings import InvalidStoredSettings, StaleRevision
 from app.scim.apple import SyncResult
 from app.scim.coordination import AppleScimBusy
 
@@ -136,7 +136,7 @@ async def track_sync(trigger: Trigger) -> AsyncIterator[SyncRun]:
     run = SyncRun()
     try:
         yield run
-    except AppleScimBusy:
+    except AppleScimBusy, StaleRevision:
         raise
     except Exception as exc:
         if isinstance(exc, InvalidStoredSettings):

@@ -35,10 +35,10 @@ from app.auth import require_management_auth
 from app.config import settings
 from app.history import track_sync
 from app.routes.root import wants_html
-from app.runtime_settings import InvalidStoredSettings, directory_sync
+from app.runtime_settings import InvalidStoredSettings, StaleRevision, directory_sync
 from app.scim.apple import AppleUserListError, sync_users
 from app.scim.authentik import get_users
-from app.scim.coordination import AppleScimBusy, scim_operation, sync_schedule, token_lock
+from app.scim.coordination import AppleScimBusy, scim_operation, sync_retry_after, sync_schedule, token_lock
 from app.scim.token import APPLE_TOKEN_URL, get_valid_access_token, load_tokens, save_tokens, valid_grant
 from app.security.http_logging import json_key_summary, response_metadata
 
@@ -372,15 +372,26 @@ async def sync() -> dict:
     The automatic schedule uses the effective interval (default 1h).
     Call this endpoint to trigger an immediate sync without waiting for the timer.
     """
+    return await run_manual_sync()
+
+
+async def run_manual_sync(*, authority: AdminWrite | None = None, expected_revision: int | None = None) -> dict:
+    """Shared sync operation; console authorization is checked after claiming the gate."""
     _require_scim_configured()
+    if authority and (cooldown := sync_retry_after()):
+        raise HTTPException(429, "Apple rate limit cooldown", headers={"Retry-After": str(cooldown)})
 
     try:
-        async with track_sync("manual") as run, directory_sync() as options:
+        async with track_sync("manual") as run, directory_sync(expected_revision=expected_revision) as options:
+            if authority:
+                authority.check()
             await run.bind_authorization()
+            if authority:
+                authority.check()
             access_token = await get_valid_access_token()
             if not access_token:
                 raise HTTPException(
-                    status_code=401,
+                    status_code=409 if authority else 401,
                     detail="No valid Apple access token. Visit /apple-scim/authorize to connect.",
                 )
 
@@ -390,8 +401,12 @@ async def sync() -> dict:
                 raise HTTPException(status_code=502, detail="Could not fetch users from Authentik")
 
             run.stage = "reconciliation"
+            if authority:
+                authority.check()
             result = await sync_users(access_token, users)
             run.result = result
+    except StaleRevision:
+        raise HTTPException(409, "Settings changed; reload before syncing") from None
     except InvalidStoredSettings:
         raise HTTPException(status_code=503, detail="Invalid or unavailable SCIM settings") from None
     except AppleScimBusy as exc:

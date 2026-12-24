@@ -1031,3 +1031,162 @@ def test_apple_grant_cannot_commit_after_session_revoked(settings_client, provid
     result = client.get(APPLE_CALLBACK, params={"state": state, "code": "apple-code"})
     assert result.status_code == 401
     assert asyncio.run(token.load_tokens()) is None
+
+
+def _queue_rows(*rows):
+    import sqlite3
+
+    from app import database
+
+    with sqlite3.connect(database.settings.database_path) as db:
+        db.executemany(
+            "INSERT INTO set_outbox (stream_id,payload,created_at,next_attempt_at,status,last_error) VALUES "
+            "('synthetic-stream','private-payload',1,2147483647,?,?)",
+            rows,
+        )
+
+
+def test_console_queue_recovery(settings_client, provider):
+    import asyncio
+    import sqlite3
+
+    from app import database, runtime_settings
+
+    client = settings_client
+    url = CONSOLE + "/queue"
+    headers = _admin_headers(client, provider)
+    _queue_rows(
+        ("pending", None),
+        ("blocked", "payload_decryption_failed"),
+        ("blocked", "payload_invalid"),
+        ("blocked", "receiver_invalid_audience"),
+        ("blocked", "private-unknown-error"),
+    )
+
+    def snapshot():
+        return client.get(CONNECTIONS).json()["queue"]
+
+    def action(name, *, revision=None, confirm=True):
+        return client.patch(
+            url,
+            headers=headers,
+            json={"action": name, "revision": revision or snapshot()["revision"], "confirm": confirm},
+        )
+
+    reviewed = snapshot()
+    assert reviewed["pending"] == 1 and reviewed["blocked"] == 4
+    assert reviewed["reasons"] == {"key": 1, "invalid": 1, "receiver": 1, "other": 1}
+    assert "private-" not in str(reviewed)
+    assert action("discard_pending", confirm=False).status_code == 409
+    with sqlite3.connect(database.settings.database_path) as db:
+        db.execute("DELETE FROM set_outbox WHERE status = 'pending'")
+    _queue_rows(("pending", None))
+    assert action("discard_pending", revision=reviewed["revision"]).status_code == 409
+    assert action("discard_pending").json() == {"affected": 1}
+    assert action("discard_pending").status_code == 409
+    assert action("discard_blocked").json() == {"affected": 4}
+    _queue_rows(("blocked", "payload_decryption_failed"))
+    assert action("retry_blocked").json() == {"affected": 1}
+    audits = asyncio.run(runtime_settings.recent_changes())
+    assert [entry.fields for entry in audits[:3]] == [
+        ("queue.retry_blocked",),
+        ("queue.discard_blocked",),
+        ("queue.discard_pending",),
+    ]
+    assert all("private-subject" not in entry.actor for entry in audits)
+
+
+def test_queue_recovery_revocation_rolls_back(settings_client, provider, monkeypatch):
+    import asyncio
+
+    from starlette.responses import Response
+
+    from app import database, runtime_settings
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    _queue_rows(("blocked", "payload_invalid"))
+    revision = client.get(CONNECTIONS).json()["queue"]["revision"]
+    cookie = client.cookies.get(SESSION_COOKIE)
+    original = runtime_settings.audit_change
+
+    async def revoke(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        client.app.state.admin_sessions.logout(Response(), cookie, "")
+        return result
+
+    monkeypatch.setattr(runtime_settings, "audit_change", revoke)
+    reply = client.patch(
+        CONSOLE + "/queue",
+        headers=headers,
+        json={
+            "action": "discard_blocked",
+            "revision": revision,
+            "confirm": True,
+        },
+    )
+    assert reply.status_code == 401
+    assert asyncio.run(database.read_queue_recovery()).blocked == 1
+    assert asyncio.run(runtime_settings.recent_changes()) == []
+
+
+def test_console_recovery_permission_and_diagnostics(settings_client, provider, monkeypatch):
+    from app.routes import console
+
+    client = settings_client
+    for endpoint in ("queue", "sync"):
+        assert client.patch(CONSOLE + "/" + endpoint, json={}).status_code == 401
+    provider.claims["groups"] = [VIEWER]
+    headers = _admin_headers(client, provider)
+    for endpoint in ("queue", "sync"):
+        assert client.patch(CONSOLE + "/" + endpoint, headers=headers, json={}).status_code == 403
+    provider.claims["groups"] = [ADMIN]
+    headers = _admin_headers(client, provider)
+    for endpoint in ("queue", "sync"):
+        assert client.patch(CONSOLE + "/" + endpoint, json={}).status_code == 403
+        assert client.patch(CONSOLE + "/" + endpoint, headers=headers, json={}).status_code == 422
+    monkeypatch.setenv("APP_VERSION", "beta-test")
+    monkeypatch.setattr(console, "load_jwks", lambda: {"keys": [{"kid": "public-key", "d": "private-value"}]})
+    data = client.get(CONNECTIONS).json()
+    assert data["diagnostics"] == {
+        "version": "beta-test",
+        "preflight_passed": True,
+        "signing_key": {"kid": "public-key", "algorithm": "RS256", "count": 1},
+    }
+    assert "private-value" not in str(data)
+    monkeypatch.setattr(console, "load_jwks", lambda: {"keys": [{"kid": ""}]})
+    assert client.get(CONNECTIONS).json()["diagnostics"]["signing_key"] is None
+    monkeypatch.setattr(console, "load_jwks", lambda: {"keys": []})
+    assert client.get(CONNECTIONS).json()["diagnostics"]["signing_key"] is None
+
+
+def test_console_manual_sync(settings_client, provider, monkeypatch):
+    from app.scim.apple import SyncResult
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    url = CONSOLE + "/sync"
+    token = AsyncMock(return_value="private-access-token")
+    users = AsyncMock(return_value=[{"userName": "private-user@example.test"}])
+    reconcile = AsyncMock(return_value=SyncResult(created=1, skipped=2))
+    monkeypatch.setattr(apple_scim, "get_valid_access_token", token)
+    monkeypatch.setattr(apple_scim, "get_users", users)
+    monkeypatch.setattr(apple_scim, "sync_users", reconcile)
+    revision = str(client.get(SETTINGS_URL).json()["revision"])
+    assert client.patch(url, headers=headers, json={"revision": "999"}).status_code == 409
+    token.assert_not_called()
+    monkeypatch.setattr(apple_scim, "sync_retry_after", lambda: 60)
+    response = client.patch(url, headers=headers, json={"revision": revision})
+    assert response.status_code == 429 and response.headers["Retry-After"] == "60"
+    token.assert_not_called()
+    monkeypatch.setattr(apple_scim, "sync_retry_after", lambda: 0)
+    token.return_value = None
+    assert client.patch(url, headers=headers, json={"revision": revision}).status_code == 409
+    token.return_value = "private-access-token"
+    response = client.patch(url, headers=headers, json={"revision": revision})
+    assert response.status_code == 200 and response.json()["created"] == 1
+    assert "private-" not in response.text
+    reconcile.assert_awaited_once_with("private-access-token", [{"userName": "private-user@example.test"}])
+    history = client.get(CONSOLE + "/overview").json()["syncs"]
+    assert history[0][1]["created"] == 1
+    assert history[0][1]["trigger"] == "manual"

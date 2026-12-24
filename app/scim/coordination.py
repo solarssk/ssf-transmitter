@@ -99,3 +99,8 @@ def sync_retry_after() -> int:
 def sync_schedule() -> SyncSchedule:
     """Return the scheduler belonging to the current worker event loop."""
     return _get_coordinator().schedule
+
+
+def sync_busy() -> bool:
+    """Whether a directory sync or authorization is using the connection."""
+    return _get_coordinator()._busy

@@ -97,6 +97,7 @@ function endSession() {
 
 async function request(endpoint, changes) {
   const options = {cache: "no-store", redirect: "error", signal: AbortSignal.timeout(25000)};
+  if (endpoint === "sync") delete options.signal;
   if (changes) {
     options.method = "PATCH";
     options.headers = {"Content-Type": "application/json", "X-CSRF-Token": el("logout").elements.csrf.value};
@@ -328,7 +329,7 @@ function updateForm() {
     el("authorize").disabled = edited || saving || loadingSettings || !settings || needsReload;
     el("authorize").title = edited ? "Save or discard changes before authorizing" : "";
   }
-  if (admin) guideControls();
+  if (admin) { guideControls(); updateRecoveryControls(); }
   text("save-status", edited ? "Unsaved changes" : "");
 }
 

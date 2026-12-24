@@ -88,6 +88,7 @@ function updateControls() {
   el("client-secret").required = el("provider").value !== connections.oidc.issuer || el("client-id").value !== connections.oidc.client_id;
   el("token").required = !!connections.receiver.status && !!el("endpoint").value;
   guideControls();
+  updateRecoveryControls();
 }
 function renderReceiver(data) {
   const existing = !!data.status;
@@ -162,6 +163,9 @@ async function loadConnections(first) {
       renderForm(key, data[key]);
     }
   }
+  connections.queue = data.queue;
+  connections.sync = data.sync;
+  renderDiagnostics(data.diagnostics);
   el("open-stream").hidden = el("hook-overview").hidden = el("setup").hidden = false;
   el("discovery").hidden = true;
   updateControls();
@@ -317,4 +321,98 @@ el("listen").onclick = async () => {
     }
   };
   await check();
+};
+
+
+let queueRunning = false;
+let syncRunning = false;
+const queueActions = {
+  "retry-blocked": "retry_blocked", "discard-blocked": "discard_blocked", "discard-pending": "discard_pending"
+};
+function renderDiagnostics(data) {
+  if (!data) return;
+  el("diagnostics").hidden = false;
+  text("running-version", data.version);
+  text("preflight", data.preflight_passed ? "Passed at startup" : "Not recorded");
+  text("key-id", data.signing_key?.kid || "Unavailable");
+  text("key-info", data.signing_key ? data.signing_key.algorithm + " / " + data.signing_key.count : "Unavailable");
+}
+function updateRecoveryControls() {
+  updateQueueControls();
+  updateSyncControls();
+}
+function updateQueueControls() {
+  const queue = connections?.queue;
+  el("queue-recovery").hidden = !queue;
+  if (queue) {
+    const labels = {key:"Encryption key unavailable", invalid:"Invalid event", receiver:"Receiver rejected event", other:"Other blocked event"};
+    const reasons = Object.entries(queue.reasons).map(([key, count]) => labels[key] + ": " + count);
+    text("blocked-reasons", reasons.length ? reasons.join(" · ") : "No blocked deliveries.");
+    for (const id of Object.keys(queueActions)) {
+      el(id).disabled = queueRunning || operating || !(id === "discard-pending" ? queue.pending : queue.blocked);
+    }
+  }
+}
+function updateSyncControls() {
+  const state = connections?.sync;
+  const ready = !!state && !!snapshot?.scim_enabled && !!snapshot?.apple_grant_stored;
+  el("sync-operation").hidden = !ready;
+  el("manual-sync").hidden = !ready;
+  if (ready) {
+    const busy = syncRunning || state.busy;
+    text("sync-availability", busy ? "Sync or authorization in progress." : state.retry_after ?
+      "Apple cooldown · " + state.retry_after + " s remaining. Refresh to check again." : "Ready to sync with saved settings.");
+    el("manual-sync").disabled = busy || !!state.retry_after || !settings || dirty() || saving || loadingSettings || needsReload || !!unsaved.size || operating;
+    if (el("authorize")) el("authorize").disabled = busy || dirty() || saving || loadingSettings || !settings || needsReload;
+  }
+}
+async function recoverQueue(action, revision) {
+  queueRunning = true;
+  updateRecoveryControls();
+  text("queue-result", "Applying…");
+  try {
+    const result = await request("queue", {action, revision, confirm:true});
+    text("queue-result", result.affected + (action === "retry_blocked" ? " deliveries requeued." : " deliveries discarded."));
+  } catch (error) {
+    text("queue-result", error.status === 409 ? "The queue changed. Review the refreshed counts and try again." : "Action could not be confirmed. Refresh before retrying.");
+  } finally {
+    queueRunning = false;
+    await refresh();
+    updateRecoveryControls();
+  }
+}
+for (const [id, action] of Object.entries(queueActions)) {
+  el(id).onclick = () => {
+    const queue = connections.queue;
+    const count = action === "discard_pending" ? queue.pending : queue.blocked;
+    if (!count || queueRunning) return;
+    const retry = action === "retry_blocked";
+    confirmAction(retry ? "Retry blocked deliveries?" : "Discard deliveries?", [count + " affected deliveries"],
+      retry ? "Only retry after fixing the receiver or restoring the encryption key. Events for a removed stream cannot be delivered." :
+        "These events will be permanently deleted and cannot be recovered.", retry ? "Retry deliveries" : "Discard deliveries",
+      () => recoverQueue(action, queue.revision));
+  };
+}
+async function startManualSync(revision) {
+  syncRunning = true;
+  updateRecoveryControls();
+  text("manual-sync-result", "Sync in progress…");
+  try {
+    const result = await request("sync", {revision:String(revision)});
+    text("manual-sync-result", (outcomes[result.status] || "Finished") + " · " + result.created + " created · " + result.updated + " updated · " + result.skipped + " skipped");
+  } catch (error) {
+    text("manual-sync-result", ({409:"Settings changed, Apple authorization is missing or another operation is running. Refresh and check the connection.",
+      429:"Rate limited. Refresh to check the cooldown.", 502:"Directory sync failed. Check sync history."})[error.status] || "Sync could not be confirmed. Refresh to check history.");
+  } finally {
+    syncRunning = false;
+    await refresh();
+    if (!expired) updateForm();
+  }
+}
+el("manual-sync").onclick = () => {
+  if (el("manual-sync").disabled) return;
+  const revision = settings.revision;
+  confirmAction("Sync directory now?", ["Users to sync · " + describe("group_id", settings.values.group_id),
+    "Account updates · " + describe("update_mode", settings.values.update_mode)],
+    "This starts a reconciliation using saved settings and may change Apple accounts.", "Sync now", () => startManualSync(revision));
 };
