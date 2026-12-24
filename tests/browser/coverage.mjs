@@ -96,6 +96,7 @@ const server = createServer(async (req,res)=>{
         if(pending)data.queue.pending=0;
         else {data.queue.blocked=0;data.queue.reasons={};}
         data.queue.revision=String(Number(data.queue.revision)+1);
+        settings.revision++;
       }else if(route==="sync"){
         assert.equal(body.revision,String(settings.revision));
         assert.equal(body.authorization_revision,data.sync.authorization_revision);
@@ -265,16 +266,26 @@ try{
   await wait("!"+element("refresh")+".disabled");
   await click("discard-pending");await confirm();await expectText("queue-result","3 deliveries discarded");
   await wait("!"+element("refresh")+".disabled");
-  await click("retry-blocked");await confirm();await expectText("queue-result","2 deliveries requeued");
+  await click("retry-blocked");await confirm();await expectText("queue-result","2 deliveries requeued for verification.");
   await wait("!"+element("refresh")+".disabled");
-  Object.assign(data.queue,{blocked:1,reasons:{invalid:1}});
-  await click("refresh");await expectText("blocked-reasons","Invalid event");
+  Object.assign(data.queue,{blocked:2,reasons:{invalid:1,destination:1}});
+  await click("refresh");await expectText("blocked-reasons","Invalid event");await expectText("blocked-reasons","Original receiver configuration required");
   failure={route:"queue",method:"PATCH",status:503};
   await click("discard-blocked");await confirm();await expectText("queue-result","Action could not be confirmed");
   await wait("!"+element("refresh")+".disabled");
-  await click("discard-blocked");await confirm();await expectText("queue-result","1 deliveries discarded");
+  await click("discard-blocked");await confirm();await expectText("queue-result","2 deliveries discarded");
   await wait("!"+element("refresh")+".disabled");
   await tab("directory");await wait("!"+element("manual-sync")+".disabled");
+  await edit("sync_interval","61");
+  await tab("deliveries");
+  Object.assign(data.queue,{pending:1});
+  await click("refresh");await wait("!"+element("discard-pending")+".disabled");
+  await click("discard-pending");await confirm();await expectText("queue-result","1 deliveries discarded");
+  await wait("!"+element("refresh")+".disabled");
+  await tab("directory");
+  assert.equal(await js(element("sync_interval")+".value"),"61");
+  assert(await js(element("manual-sync")+".disabled"));
+  await click("discard");await click("refresh");await wait("!"+element("manual-sync")+".disabled");
   const grant=data.sync.authorization_revision;
   data.sync.authorization_revision=null;await click("refresh");await expectText("sync-availability","could not be verified");
   assert(await js(element("manual-sync")+".disabled"));
@@ -314,6 +325,14 @@ try{
   await click("listen");await expectText("title","Session ended");
   releaseConnections();await wait("!"+element("refresh")+".disabled");
   assert(await js(element("snapshot")+".hidden"));
+  await collect();
+  await navigate("admin");
+  await tab("directory");
+  await wait("!"+element("manual-sync")+".disabled");
+  failure={route:"sync",method:"PATCH",status:401};
+  await click("manual-sync");await confirm();await expectText("title","Session ended");
+  await expectText("notice","Sync outcome unknown");
+  assert(await js("!"+element("notice")+".hidden"));
   await collect();
   await navigate("viewer");
   await tab("directory");await expectText("connection-help","Only administrators");

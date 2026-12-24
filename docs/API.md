@@ -237,7 +237,9 @@ receiver cannot be recalled.
 
 ### `POST /ssf/delivery/retry-blocked`
 
-Returns `{"requeued": N}` and retries all blocked deliveries. Use after
+Returns `{"requeued": N}` and retries all blocked deliveries. Requeued events that
+no longer match their saved receiver configuration remain blocked for operator
+review; a requeue is not a delivery acknowledgment. Use after
 restoring the at-rest encryption key if queued payloads became unreadable,
 or after correcting a receiver-side configuration problem. Retrying a blocked
 delivery sends the same signed SET, so it cannot repair its signed claims.

@@ -93,6 +93,7 @@ class OutboxItem:
     payload: str
     created_at: int
     attempts: int
+    recovery_generation: int
 
 
 class StreamChangedError(Exception):
@@ -611,7 +612,7 @@ async def get_due_outbox(limit: int = 25) -> list[OutboxItem]:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
-            SELECT id, stream_id, payload, created_at, attempts
+            SELECT id, stream_id, payload, created_at, attempts, recovery_generation
             FROM set_outbox
             WHERE status = 'pending' AND next_attempt_at <= ?
             ORDER BY created_at, id
@@ -629,7 +630,7 @@ async def get_due_outbox_item(item_id: int) -> OutboxItem | None:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
             """
-            SELECT id, stream_id, payload, created_at, attempts
+            SELECT id, stream_id, payload, created_at, attempts, recovery_generation
             FROM set_outbox
             WHERE id = ? AND status = 'pending' AND next_attempt_at <= ?
             """,
@@ -721,6 +722,8 @@ def _blocked_reason(reason: str | None) -> str:
         return "key"
     if reason == "payload_invalid":
         return "invalid"
+    if reason == "receiver_configuration_changed":
+        return "destination"
     if reason and reason.startswith("receiver_"):
         return "receiver"
     return "other"
@@ -731,7 +734,12 @@ async def _queue_recovery(db: aiosqlite.Connection) -> QueueRecovery:
         "SELECT id, status, last_error, recovery_generation FROM set_outbox "
         "WHERE status IN ('pending', 'blocked') ORDER BY id"
     )
-    revision = hmac.digest(_queue_revision_key, json.dumps([(r[0], r[1], r[3]) for r in rows]).encode(), "sha256").hex()
+    streams = await db.execute_fetchall(
+        "SELECT stream_id, aud, endpoint_url, endpoint_token, events_requested, status, created_at "
+        "FROM streams ORDER BY stream_id"
+    )
+    reviewed = json.dumps([[(r[0], r[1], r[3]) for r in rows], streams]).encode()
+    revision = hmac.digest(_queue_revision_key, reviewed, "sha256").hex()
     reasons: dict[str, int] = {}
     pending = 0
     for _, status, error, _ in rows:
@@ -745,6 +753,7 @@ async def _queue_recovery(db: aiosqlite.Connection) -> QueueRecovery:
 
 async def read_queue_recovery() -> QueueRecovery:
     async with aiosqlite.connect(settings.database_path) as db:
+        await db.execute("BEGIN")
         return await _queue_recovery(db)
 
 

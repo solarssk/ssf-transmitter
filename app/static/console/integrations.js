@@ -345,7 +345,7 @@ function updateQueueControls() {
   const queue = connections?.queue;
   el("queue-recovery").hidden = !queue;
   if (queue) {
-    const labels = {key:"Encryption key unavailable", invalid:"Invalid event", receiver:"Receiver rejected event", other:"Other blocked event"};
+    const labels = {key:"Encryption key unavailable", invalid:"Invalid event", receiver:"Receiver rejected event", destination:"Original receiver configuration required", other:"Other blocked event"};
     const reasons = Object.entries(queue.reasons).map(([key, count]) => labels[key] + ": " + count);
     text("blocked-reasons", reasons.length ? reasons.join(" · ") : "No blocked deliveries.");
     for (const id of Object.keys(queueActions)) {
@@ -375,9 +375,10 @@ async function recoverQueue(action, revision) {
   text("queue-result", "Applying…");
   try {
     const result = await request("queue", {action, revision, confirm:true});
-    text("queue-result", result.affected + (action === "retry_blocked" ? " deliveries requeued." : " deliveries discarded."));
+    text("queue-result", result.affected + (action === "retry_blocked" ? " deliveries requeued for verification." : " deliveries discarded."));
+    if (!dirty()) invalidateSettings();
   } catch (error) {
-    text("queue-result", error.status === 409 ? "The queue changed. Review the refreshed counts and try again." : "Action could not be confirmed. Refresh before retrying.");
+    text("queue-result", error.status === 409 ? "The queue changed or receiver configuration changed. Review the refreshed counts and try again." : "Action could not be confirmed. Refresh before retrying.");
   } finally {
     queueRunning = false;
     await refresh();
@@ -391,7 +392,7 @@ for (const [id, action] of Object.entries(queueActions)) {
     if (!count || queueRunning) return;
     const retry = action === "retry_blocked";
     confirmAction(retry ? "Retry blocked deliveries?" : "Discard deliveries?", [count + " affected deliveries"],
-      retry ? "Only retry after fixing the receiver or restoring the encryption key. Events for a removed stream cannot be delivered." :
+      retry ? "Only retry after fixing the original receiver configuration or restoring the encryption key. Events that no longer match the receiver stay blocked; requeuing does not confirm delivery." :
         "These events will be permanently deleted and cannot be recovered.", retry ? "Retry deliveries" : "Discard deliveries",
       () => recoverQueue(action, queue.revision));
   };

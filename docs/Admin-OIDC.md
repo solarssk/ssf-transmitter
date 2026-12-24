@@ -116,7 +116,10 @@ receiver or restoring the encryption key. The panel groups failures by safe
 categories (key, invalid event, receiver or other), without exposing SETs or
 receiver response bodies. Discarding pending or blocked events is irreversible.
 Review the counts and confirm the action; changes to queue membership or a
-blocked delivery being retried and blocked again invalidate the confirmation. Recovery actions are recorded in the settings audit history.
+blocked delivery being retried and blocked again, or changes to receiver configuration,
+invalidate the confirmation. Retried deliveries that no longer match their original
+receiver remain blocked instead of being cancelled; the count requeued is not a
+count delivered. Recovery actions are recorded in the settings audit history.
 The [management API](API.md#get-ssfdeliverystatus) remains available for automation.
 
 ### Manage webhook intake
@@ -193,7 +196,8 @@ operation is in progress, or Apple has imposed a cooldown. Refresh the panel
 for the current cooldown and authorization status. The result and redacted
 history distinguish completed, partial and failed runs. The console checks the
 operator session before every Apple write; a revoked session stops further writes
-but cannot undo requests already dispatched. If a browser request times out after
+but cannot undo requests already dispatched. If the session ends during sync,
+the sign-in screen warns that Apple account changes may already have occurred. If a browser request times out after
 five minutes or loses its connection, its outcome is unknown. A result marked
 **History not saved** means the live outcome was received but could not be persisted.
 In both cases review Apple Business Manager and the refreshed history before retrying.

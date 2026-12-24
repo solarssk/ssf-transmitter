@@ -82,6 +82,7 @@ for (const link of document.querySelectorAll('.status-row a[href^="#"]')) {
 }
 
 function endSession() {
+  if (expired) return;
   expired = true;
   if (admin) stopListening();
   el("setup").hidden = true;
@@ -93,6 +94,10 @@ function endSession() {
   el("login").hidden = false;
   text("title", "Session ended");
   text("freshness", "");
+  if (admin && syncRunning) {
+    text("notice", "Sync outcome unknown. Apple may already have changed accounts. After signing in, check Apple Business Manager and history before retrying.");
+    el("notice").hidden = false;
+  }
 }
 
 async function request(endpoint, changes) {

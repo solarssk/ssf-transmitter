@@ -1298,3 +1298,24 @@ def test_console_sync_revocation_preserves_partial_history(settings_client, prov
     assert outcome.status == "partial"
     assert outcome.created == 1
     assert outcome.reason == "stopped"
+
+
+def test_queue_review_is_bound_to_receiver_configuration(settings_client, provider):
+    import asyncio
+    import sqlite3
+
+    from app import database
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    stream = database.Stream("stream", "audience", "https://receiver.example.test/events", "secret", [], "enabled", 1)
+    asyncio.run(database.save_stream(stream))
+    _queue_rows(("blocked", "payload_invalid"))
+    revision = client.get(CONNECTIONS).json()["queue"]["revision"]
+    with sqlite3.connect(database.settings.database_path) as db:
+        db.execute("UPDATE streams SET aud='replacement-audience' WHERE stream_id='stream'")
+    response = client.patch(
+        CONSOLE + "/queue", headers=headers, json={"action": "retry_blocked", "revision": revision, "confirm": True}
+    )
+    assert response.status_code == 409
+    assert asyncio.run(database.read_queue_recovery()).blocked == 1

@@ -104,6 +104,16 @@ async def _retry(item: OutboxItem, reason: str) -> None:
     )
 
 
+async def _unmatched_delivery(item: OutboxItem) -> Delivery:
+    if item.recovery_generation:
+        await block_outbox_item(item.id, "receiver_configuration_changed")
+        logger.warning("Retained recovered SET for changed stream item_id=%s", item.id)
+        return Delivery.BLOCKED_RECEIVER
+    await cancel_outbox_item(item.id)
+    logger.warning("Cancelled queued SET for changed stream item_id=%s stream_id=%s", item.id, item.stream_id)
+    return Delivery.CANCELLED
+
+
 async def _deliver_item(item: OutboxItem) -> Delivery | None:
     """Validate and deliver one queued SET or record why it cannot be sent."""
     try:
@@ -120,9 +130,7 @@ async def _deliver_item(item: OutboxItem) -> Delivery | None:
 
     stream = await get_stream_by_id(item.stream_id)
     if stream is None or not _payload_matches_stream(payload, stream):
-        await cancel_outbox_item(item.id)
-        logger.warning("Cancelled queued SET for changed stream item_id=%s stream_id=%s", item.id, item.stream_id)
-        return Delivery.CANCELLED
+        return await _unmatched_delivery(item)
     if stream.status != "enabled":
         await retry_outbox_item(
             item.id,
