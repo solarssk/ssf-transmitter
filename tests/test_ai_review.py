@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -123,11 +124,62 @@ def test_unreadable_or_incomplete_diff_is_rejected(files, count):
         review.build_diff(files, count)
 
 
-def test_diff_limit_is_enforced(monkeypatch):
-    monkeypatch.setattr(review, "MAX_DIFF_BYTES", 1)
-    files = [file_patch()]
-    with pytest.raises(ValueError):
+def test_review_accepts_large_complete_diff(monkeypatch, tmp_path):
+    files = [
+        file_patch(
+            filename=f"app/module_{index}.py",
+            status="added",
+            patch="@@ -0,0 +1,100 @@\n" + "\n".join(["+" + "x" * 63] * 100),
+            additions=100,
+            deletions=0,
+        )
+        for index in range(41)
+    ]
+    target = pr(changed_files=len(files))
+    monkeypatch.setattr(review, "api", lambda path: target)
+    monkeypatch.setattr(review, "dismiss", lambda head: None)
+    monkeypatch.setattr(review, "pages", lambda path: files)
+    monkeypatch.setattr(review, "STATE", tmp_path)
+
+    review.prepare()
+
+    diff = (tmp_path / "pr.diff").read_text()
+    assert 250_000 < len(diff.encode()) <= 400_000
+    assert diff == review.build_diff(files, len(files))
+    assert json.loads((tmp_path / "target.json").read_text())["files"] == [file["filename"] for file in files]
+
+
+def test_diff_limit_is_enforced_in_utf8_bytes(monkeypatch):
+    files = [file_patch(patch="@@ -1 +1 @@\n-old\n+ż")]
+    diff = review.build_diff(files, 1)
+    size = len(diff.encode())
+    monkeypatch.setattr(review, "MAX_DIFF_BYTES", size)
+    assert review.build_diff(files, 1) == diff
+    monkeypatch.setattr(review, "MAX_DIFF_BYTES", size - 1)
+    with pytest.raises(review.ReviewValidationError, match="Diff exceeds the automated review limit"):
         review.build_diff(files, 1)
+
+
+def test_cli_reports_safe_validation_reason(monkeypatch, caplog):
+    files = [file_patch(patch="@@ -1 +1 @@\n-old\n+untrusted-data")]
+    monkeypatch.setattr(review, "MAX_DIFF_BYTES", 1)
+    monkeypatch.setattr(review, "prepare", lambda: review.build_diff(files, 1))
+    monkeypatch.setattr(sys, "argv", ["ai-review.py", "prepare"])
+    assert review.main() == 1
+    assert "Diff exceeds the automated review limit" in caplog.text
+    assert "limit 1 bytes" in caplog.text
+    assert "untrusted-data" not in caplog.text
+
+
+def test_cli_does_not_log_untrusted_api_error(monkeypatch, caplog):
+    def fail():
+        raise ValueError("untrusted-api-response")
+
+    monkeypatch.setattr(review, "prepare", fail)
+    monkeypatch.setattr(sys, "argv", ["ai-review.py", "prepare"])
+    assert review.main() == 1
+    assert "API, input or I/O error" in caplog.text
+    assert "untrusted-api-response" not in caplog.text
 
 
 def test_prepare_dismisses_old_approval_before_unreadable_diff(monkeypatch):

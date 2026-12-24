@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -12,15 +13,20 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".ai-review"
-MAX_DIFF_BYTES = 250_000
+MAX_DIFF_BYTES = 400_000
 BOT = "github-actions[bot]"
 SECRET_PATTERN = re.compile(r"sk-ant-|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|-----BEGIN")
+logger = logging.getLogger(__name__)
+
+
+class ReviewValidationError(ValueError):
+    """A validation failure with a message safe to log publicly."""
 
 
 def api(path: str, method: str = "GET", body: dict | None = None):
     """Use the job token only for GitHub's fixed API origin."""
     if not path.startswith("repos/"):
-        raise ValueError("Unexpected GitHub API path")
+        raise ReviewValidationError("Unexpected GitHub API path")
     req = Request(
         "https://api.github.com/" + path,
         data=None if body is None else json.dumps(body).encode(),
@@ -41,7 +47,7 @@ def prefix() -> str:
     repo = os.environ["GITHUB_REPOSITORY"]
     number = os.environ["PR_NUMBER"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or not re.fullmatch(r"[1-9][0-9]*", number):
-        raise ValueError("Invalid repository or PR number")
+        raise ReviewValidationError("Invalid repository or PR number")
     return f"repos/{repo}/pulls/{number}"
 
 
@@ -71,7 +77,7 @@ def pages(path: str) -> list:
         result.extend(batch)
         if len(batch) < 100:
             return result
-    raise ValueError("GitHub pagination limit reached")
+    raise ReviewValidationError("GitHub pagination limit reached")
 
 
 def dismiss(head: str) -> None:
@@ -91,23 +97,26 @@ def dismiss(head: str) -> None:
 
 def build_diff(files: list[dict], expected_count: int) -> str:
     if not files or len(files) != expected_count or len(files) > 100:
-        raise ValueError("Incomplete or oversized changed-file list")
+        raise ReviewValidationError("Incomplete or oversized changed-file list")
     parts = []
     for file in files:
         patch = file.get("patch")
         if not isinstance(patch, str) or not patch:
-            raise ValueError("A changed file has no readable patch")
+            raise ReviewValidationError("A changed file has no readable patch")
         # The API can omit or truncate large/binary patches; never approve unseen changes.
         if (
             sum(line.startswith("+") for line in patch.splitlines()) != file["additions"]
             or sum(line.startswith("-") for line in patch.splitlines()) != file["deletions"]
         ):
-            raise ValueError("Patch does not cover all reported changes")
+            raise ReviewValidationError("Patch does not cover all reported changes")
         parts.append(json.dumps({k: file[k] for k in ("filename", "status", "previous_filename") if k in file}))
         parts.append(patch)
     diff = "\n".join(parts)
-    if len(diff.encode()) > MAX_DIFF_BYTES:
-        raise ValueError("Diff exceeds the automated review limit")
+    size = len(diff.encode())
+    if size > MAX_DIFF_BYTES:
+        raise ReviewValidationError(
+            f"Diff exceeds the automated review limit ({size} bytes; limit {MAX_DIFF_BYTES} bytes)"
+        )
     return diff
 
 
@@ -116,11 +125,12 @@ def prepare() -> None:
     # Re-review failure must not leave an older approval of the same head alive.
     dismiss(pr["head"]["sha"])
     if not eligible(pr) or snapshot(pr)["base"] != os.environ["CHECKOUT_SHA"]:
-        raise ValueError("PR is ineligible or base checkout changed")
+        raise ReviewValidationError("PR is ineligible or base checkout changed")
     files = pages(prefix() + "/files")
     diff = build_diff(files, pr["changed_files"])
+    logger.info("Review diff: %d files, %d bytes (limit %d bytes)", len(files), len(diff.encode()), MAX_DIFF_BYTES)
     if snapshot(api(prefix())) != snapshot(pr):
-        raise ValueError("PR changed while collecting the diff")
+        raise ReviewValidationError("PR changed while collecting the diff")
     STATE.mkdir(exist_ok=True)
     (STATE / "pr.diff").write_text(diff)
     (STATE / "target.json").write_text(
@@ -136,7 +146,7 @@ def prepare() -> None:
 
 def verdict(raw: str, files: list[str], outcome: str) -> tuple[bool, str]:
     if outcome != "success":
-        raise ValueError("Model did not complete successfully")
+        raise ReviewValidationError("Model did not complete successfully")
     value = json.loads(raw)
     if not isinstance(value, dict) or set(value) != {
         "verdict",
@@ -145,28 +155,28 @@ def verdict(raw: str, files: list[str], outcome: str) -> tuple[bool, str]:
         "summary",
         "blocking_findings",
     }:
-        raise ValueError("Invalid model result")
+        raise ReviewValidationError("Invalid model result")
     if value["verdict"] not in {"approve", "comment"} or type(value["complete"]) is not bool:
-        raise ValueError("Invalid verdict")
+        raise ReviewValidationError("Invalid verdict")
     reviewed = value["reviewed_files"]
     if not isinstance(reviewed, list) or any(not isinstance(item, str) for item in reviewed):
-        raise ValueError("Invalid reviewed-file list")
+        raise ReviewValidationError("Invalid reviewed-file list")
     if not value["complete"] or sorted(reviewed) != sorted(files):
-        raise ValueError("Review did not cover every changed file")
+        raise ReviewValidationError("Review did not cover every changed file")
     summary = value["summary"]
     findings = value["blocking_findings"]
     if not isinstance(summary, str) or not summary.strip() or not isinstance(findings, list):
-        raise ValueError("Missing review summary or findings")
+        raise ReviewValidationError("Missing review summary or findings")
     lines = [summary]
     for finding in findings:
         if not isinstance(finding, dict) or set(finding) != {"file", "issue"}:
-            raise ValueError("Invalid finding")
+            raise ReviewValidationError("Invalid finding")
         if finding["file"] not in files or not isinstance(finding["issue"], str) or not finding["issue"].strip():
-            raise ValueError("Invalid finding target")
+            raise ReviewValidationError("Invalid finding target")
         lines.append(f"- {finding['file']}: {finding['issue']}")
     body = "\n\n".join(lines)
     if len(body) > 12_000 or SECRET_PATTERN.search(body):
-        raise ValueError("Review text is unsafe or oversized")
+        raise ReviewValidationError("Review text is unsafe or oversized")
     return value["verdict"] == "approve" and not findings, body
 
 
@@ -174,11 +184,11 @@ def submit() -> bool:
     target = json.loads((STATE / "target.json").read_text())
     current = api(prefix())
     if not eligible(current) or snapshot(current) != {k: target[k] for k in ("head", "base", "base_ref")}:
-        raise ValueError("PR target changed; no review published")
+        raise ReviewValidationError("PR target changed; no review published")
     files = pages(prefix() + "/files")
     diff = build_diff(files, current["changed_files"])
     if hashlib.sha256(diff.encode()).hexdigest() != target["digest"]:
-        raise ValueError("Diff changed; no review published")
+        raise ReviewValidationError("Diff changed; no review published")
     approve, text = verdict(os.environ.get("STRUCTURED", ""), target["files"], os.environ.get("MODEL_OUTCOME", ""))
     body = (
         f"[ssf-ai-review] Automated Claude review of `{target['head']}`. "
@@ -187,7 +197,7 @@ def submit() -> bool:
     # Full comparison immediately before posting, including the base commit.
     final = api(prefix())
     if not eligible(final) or snapshot(final) != snapshot(current):
-        raise ValueError("PR changed before publication")
+        raise ReviewValidationError("PR changed before publication")
     posted = api(
         prefix() + "/reviews",
         "POST",
@@ -199,7 +209,7 @@ def submit() -> bool:
         try:
             published = api(prefix())
             if not eligible(published) or snapshot(published) != snapshot(current):
-                raise ValueError("PR changed during publication")
+                raise ReviewValidationError("PR changed during publication")
         except ValueError, KeyError, OSError, TypeError:
             api(
                 prefix() + f"/reviews/{posted['id']}/dismissals",
@@ -217,12 +227,16 @@ def main() -> int:
             return 0
         if sys.argv[1:] == ["submit"]:
             return 0 if submit() else 1
-        raise ValueError("Expected prepare or submit")
+        raise ReviewValidationError("Expected prepare or submit")
+    except ReviewValidationError as exc:
+        logger.error("AI review validation failed: %s", exc)
+        return 1
     except ValueError, KeyError, OSError, TypeError:
         # Never echo raw provider/API errors or untrusted model output into public logs.
-        print("AI review validation failed. Inspect the run and any review it published.", file=sys.stderr)
+        logger.error("AI review failed due to an API, input or I/O error. Inspect any review it published.")
         return 1
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     raise SystemExit(main())
