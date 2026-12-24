@@ -389,13 +389,15 @@ try{
     assert.equal(await js(`document.querySelectorAll('[role=tab][tabindex="0"]').length`),1);
     await wait(`(()=>{const t=document.activeElement.getBoundingClientRect();
       const p=document.querySelector('[role=tablist]').getBoundingClientRect();
-      return t.left>=p.left-1&&t.right<=p.right+1;})()`);
+      return t.left>=p.left-1&&t.right<=p.right+1&&t.top>=0&&t.bottom<=innerHeight;})()`);
   };
   scim=true;stored=true;history=true;latestSync=completed;
   Object.assign(data.receiver,{status:"enabled",pending:3});
   Object.assign(data.queue,{pending:3,blocked:2,reasons:{key:1,destination:1}});
   for(const width of [1440,375]){
-    await call("Emulation.setDeviceMetricsOverride",{width,height:width===375?900:1000,deviceScaleFactor:1,mobile:false});
+    const height=width===375?900:1000;
+    const resize=height=>call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    await resize(height);
     for(const theme of ["light","dark"]){
       const label=width+"px "+theme;
       await navigate("admin","&layout="+width+"-"+theme);
@@ -405,7 +407,16 @@ try{
       assert(await js(element("issuer")+".textContent.length>200"),"Long issuer fixture missing");
       await focusByTab("tab-overview");await focusedTab("overview");
       await layout(width,label+" overview");
-      for(const id of ["stream","hook","deliveries","directory","access"]){
+      // A compact viewport guarantees real vertical overflow at both widths.
+      // Keep focus on Overview while scrolling it fully out of view.
+      await resize(320);
+      await js("window.scrollTo(0,document.documentElement.scrollHeight)");
+      await wait("document.activeElement.id==='tab-overview' && document.activeElement.getBoundingClientRect().bottom<=0");
+      await key("ArrowRight");await focusedTab("stream");
+      await resize(height);
+      await focusedTab("stream");
+      await layout(width,label+" stream");
+      for(const id of ["hook","deliveries","directory","access"]){
         await key("ArrowRight");await focusedTab(id);
         if(id==="directory")await wait("!"+element("editor")+".hidden");
         if(id==="deliveries"){
