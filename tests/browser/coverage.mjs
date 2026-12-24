@@ -158,6 +158,13 @@ try{
   const confirm=async()=>{await wait(element("review")+".open");await click("confirm")};
   const submit=async id=>js(element(id)+".dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))");
   await call("Runtime.enable");await call("Page.enable");await call("Debugger.enable");await call("Profiler.enable");
+  await call("Page.addScriptToEvaluateOnNewDocument",{source:`
+    window.fixtureCspViolations=[];
+    document.addEventListener("securitypolicyviolation",event=>{
+      window.fixtureCspViolations.push(event.violatedDirective);
+    });
+  `});
+
   await call("Profiler.startPreciseCoverage",{callCount:true,detailed:true});
 
   function record(index, start, end, ranges, originalOffset){
@@ -174,6 +181,7 @@ try{
     }
   }
   async function collect(){
+    assert.deepEqual(await js("window.fixtureCspViolations"),[],"Unexpected console CSP violation");
     const report=await call("Profiler.takePreciseCoverage");
     for(const script of report.result){
       if(!script.url.startsWith(origin+root))continue;
@@ -189,10 +197,11 @@ try{
       record(0,rest,rest+after.length,ranges,before.length+"/* integrations */".length);
     }
   }
-  const navigate=async kind=>{
+  const navigate=async (kind,suffix="")=>{
     scene=kind;
-    await call("Page.navigate",{url:origin+root+"?scene="+kind});
-    await wait("location.search===" + JSON.stringify("?scene="+kind) + " && !!document.getElementById('snapshot') && !document.getElementById('snapshot').hidden");
+    const search="?scene="+kind+suffix;
+    await call("Page.navigate",{url:origin+root+search});
+    await wait("location.search===" + JSON.stringify(search) + " && !!document.getElementById('snapshot') && !document.getElementById('snapshot').hidden");
   };
   await navigate("admin");
   await wait("!"+element("guide")+".hidden");
@@ -346,6 +355,97 @@ try{
   failure={route:"overview",method:"GET",status:401};
   await click("refresh");await expectText("title","Session ended");
   await collect();
+  // Verify keyboard traversal and real (nonce-protected) layout at both widths
+  // with a long issuer, blocked deliveries and a real simulated HTTP 401.
+  const keyCodes={Tab:9,Space:32,Escape:27,Home:36,End:35,ArrowLeft:37,ArrowRight:39};
+  const key=async name=>{
+    const params={key:name==="Space"?" ":name,code:name,windowsVirtualKeyCode:keyCodes[name]};
+    const down=name==="Space"?{type:"keyDown",text:" ",unmodifiedText:" "}:{type:"rawKeyDown"};
+    await call("Input.dispatchKeyEvent",{...down,...params});
+    await call("Input.dispatchKeyEvent",{type:"keyUp",...params});
+  };
+  const focusByTab=async id=>{
+    for(let i=0;i<40;i++){
+      if(await js("document.activeElement.id==="+JSON.stringify(id)))return;
+      await key("Tab");
+    }
+    assert.fail("Cannot reach "+id+" using Tab");
+  };
+  const layout=async (width,label)=>{
+    const metrics=await js(`(()=>{
+      const shown=e=>e.getClientRects().length&&!e.closest('[hidden]');
+      const controls=[...document.querySelectorAll('button:not([role=tab]),a.button,input:not([type=checkbox]),select')].filter(shown);
+      return {viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,
+        controls:controls.map(e=>({id:e.id||e.textContent.trim(),height:Math.round(e.getBoundingClientRect().height)}))};
+    })()`);
+    assert.equal(metrics.viewport,width,label);
+    assert(metrics.scrollWidth<=width+1,label+" horizontal overflow "+JSON.stringify(metrics));
+    assert(metrics.controls.every(e=>e.height===(width===375?44:36)),label+" uneven controls "+JSON.stringify(metrics.controls));
+  };
+  const focusedTab=async id=>{
+    await wait(element("tab-"+id)+".getAttribute('aria-selected')==='true' && !"+element(id)+".hidden");
+    assert.equal(await js("document.activeElement.id"),"tab-"+id);
+    assert.equal(await js("document.querySelectorAll('[role=tabpanel]:not([hidden])').length"),1);
+    assert.equal(await js(`document.querySelectorAll('[role=tab][tabindex="0"]').length`),1);
+    await wait(`(()=>{const t=document.activeElement.getBoundingClientRect();
+      const p=document.querySelector('[role=tablist]').getBoundingClientRect();
+      return t.left>=p.left-1&&t.right<=p.right+1&&t.top>=0&&t.bottom<=innerHeight;})()`);
+  };
+  scim=true;stored=true;history=true;latestSync=completed;
+  Object.assign(data.receiver,{status:"enabled",pending:3});
+  Object.assign(data.queue,{pending:3,blocked:2,reasons:{key:1,destination:1}});
+  for(const width of [1440,375]){
+    const height=width===375?900:1000;
+    const resize=height=>call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    await resize(height);
+    for(const theme of ["light","dark"]){
+      const label=width+"px "+theme;
+      await navigate("admin","&layout="+width+"-"+theme);
+      await wait("!"+element("refresh")+".disabled");
+      if(await js("document.documentElement.dataset.theme")!==theme)await click("theme");
+      assert.equal(await js("document.documentElement.dataset.theme"),theme);
+      assert(await js(element("issuer")+".textContent.length>200"),"Long issuer fixture missing");
+      await focusByTab("tab-overview");await focusedTab("overview");
+      await layout(width,label+" overview");
+      // A compact viewport guarantees real vertical overflow at both widths.
+      // Keep focus on Overview while scrolling it fully out of view.
+      await resize(320);
+      await js("window.scrollTo(0,document.documentElement.scrollHeight)");
+      await wait("document.activeElement.id==='tab-overview' && document.activeElement.getBoundingClientRect().bottom<=0");
+      await key("ArrowRight");await focusedTab("stream");
+      await resize(height);
+      await focusedTab("stream");
+      await layout(width,label+" stream");
+      for(const id of ["hook","deliveries","directory","access"]){
+        await key("ArrowRight");await focusedTab(id);
+        if(id==="directory")await wait("!"+element("editor")+".hidden");
+        if(id==="deliveries"){
+          await expectText("blocked-reasons","Original receiver configuration required");
+          await expectText("blocked-reasons","Encryption key unavailable");
+        }
+        await layout(width,label+" "+id);
+      }
+      await key("ArrowRight");await focusedTab("overview");
+      await key("ArrowLeft");await focusedTab("access");
+      await key("Home");await focusedTab("overview");
+      await key("End");await focusedTab("access");
+      await key("ArrowLeft");await focusedTab("directory");
+      await key("ArrowLeft");await focusedTab("deliveries");
+      await wait("!"+element("retry-blocked")+".disabled");
+      await focusByTab("retry-blocked");await key("Space");await wait(element("review")+".open");
+      await layout(width,label+" recovery confirmation");
+      await key("Escape");await wait("!"+element("review")+".open");
+      assert.equal(await js("document.activeElement.id"),"retry-blocked","Dialog must restore focus");
+      assert.equal(data.queue.blocked,2,"Cancelling recovery changed the queue");
+      failure={route:"overview",method:"GET",status:401};
+      await click("refresh");await expectText("title","Session ended");
+      assert(await js(element("snapshot")+".hidden"));
+      assert(await js("!"+element("login")+".hidden"));
+      await layout(width,label+" expired session");
+      await collect();
+      console.log("Verified real console keyboard, layout, blocked queue, session and CSP: "+label);
+    }
+  }
   assert.deepEqual(errors,[]);
   assert(!serverError,serverError?.message);
   assert(received.some(r=>r.route==="webhook"&&r.body.mode==="hmac"));

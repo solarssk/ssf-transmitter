@@ -92,6 +92,9 @@ Sign in with the deployment's administrator group. The **Setup guide** starts
 when there is no stream. You can reopen it from any tab. Each step saves
 independently. Leaving the guide keeps saved changes.
 
+Use Tab to reach the console tabs, then Left/Right arrows or Home/End to select
+a tab. On narrow screens the tab strip scrolls to keep the focused tab visible.
+
 | Step | What to do | What confirms it |
 |---|---|---|
 | Receiver | Enter the audience, HTTPS push URL and any bearer token supplied by your receiver. Select events. | **Verify and register** saves only after an empty HTTP 202. If the receiver registers itself, refresh instead. |
