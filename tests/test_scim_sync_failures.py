@@ -177,3 +177,28 @@ def test_retry_after_http_date(monkeypatch):
     past = format_datetime(datetime.fromtimestamp(900, UTC), usegmt=True)
     assert apple._retry_after_seconds(future) == 61
     assert apple._retry_after_seconds(past) == 0
+
+
+@pytest.mark.anyio
+async def test_revoked_console_session_stops_later_apple_writes(monkeypatch):
+    from fastapi import HTTPException
+
+    writes = []
+
+    async def authorize():
+        if writes:
+            raise HTTPException(401, "Session ended")
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"Resources": [], "totalResults": 0})
+        writes.append(request)
+        return httpx.Response(201, json={})
+
+    _client(monkeypatch, handler)
+    result = await apple.sync_users("token", [_user(1), _user(2), _user(3)], authorize_write=authorize)
+    assert result.created == 1
+    assert result.skipped == 1
+    assert result.status == "partial"
+    assert result.stopped_reason == "session_revoked"
+    assert [request.method for request in writes] == ["POST"]

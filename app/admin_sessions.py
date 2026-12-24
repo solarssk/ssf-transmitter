@@ -217,6 +217,11 @@ class AdminWrite:
         if self.actor.role is not Role.ADMIN or (self.deadline is not None and self.deadline <= time.monotonic()):
             raise HTTPException(403, "Administrator authorization expired")
 
+    async def check_before_dispatch(self) -> None:
+        """Wait for an in-flight policy commit before authorizing an outbound write."""
+        async with self.sessions.mutation_lock:
+            self.check()
+
     async def commit(self, db: aiosqlite.Connection, publish: Callable[[], None] | None = None) -> None:
         async with self.sessions.mutation_lock:
             self.check()

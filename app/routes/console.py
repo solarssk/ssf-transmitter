@@ -25,10 +25,23 @@ from app.admin_sessions import (
     require_session,
     require_write,
 )
+from app.crypto import load_jwks
 from app.events.mapper import map_authentik_event
-from app.models import SUPPORTED_EVENT_URIS, ConsoleCommand, LoginCommand, ReceiverCommand, WebhookCommand
+from app.history import SyncRun
+from app.models import (
+    SUPPORTED_EVENT_URIS,
+    ConsoleCommand,
+    LoginCommand,
+    QueueCommand,
+    ReceiverCommand,
+    SyncCommand,
+    WebhookCommand,
+)
 from app.rate_limit import limiter
 from app.routes import streams, webhook
+from app.routes.apple_scim import run_manual_sync
+from app.routes.root import app_version
+from app.scim.coordination import sync_busy, sync_retry_after
 from app.security.url_validation import validate_receiver_endpoint_url
 
 connections_router = APIRouter()
@@ -77,7 +90,16 @@ async def connections(request: Request) -> dict[str, Any]:
     if not provider:
         raise HTTPException(503, "Login unavailable")
     stream, pending, revision = await _current()
+    grant = SyncRun()
+    await grant.bind_authorization()
     return {
+        "queue": await database.read_queue_recovery(),
+        "diagnostics": _diagnostics(request),
+        "sync": {
+            "busy": sync_busy(),
+            "retry_after": sync_retry_after(),
+            "authorization_revision": grant.authorization_revision,
+        },
         "receiver": {
             "revision": revision,
             "pending": pending,
@@ -104,6 +126,71 @@ async def connections(request: Request) -> dict[str, Any]:
             "viewer_group": provider.grants.viewer_group,
         },
     }
+
+
+def _diagnostics(request: Request) -> dict[str, Any]:
+    try:
+        keys = load_jwks()["keys"]
+        signing_key = keys[0]
+        key_id = signing_key["kid"]
+        if not isinstance(key_id, str) or not key_id or len(key_id) > 256:
+            raise ValueError
+        key = {"kid": key_id, "algorithm": "RS256", "count": len(keys)}
+    except OSError, ValueError, TypeError, KeyError, IndexError:
+        key = None
+    return {
+        "version": app_version(),
+        "preflight_passed": getattr(request.app.state, "preflight_passed", False),
+        "signing_key": key,
+    }
+
+
+@connections_router.patch(
+    "/queue",
+    responses={
+        401: {"description": "Session required"},
+        403: {"description": "Administrator access and CSRF validation required"},
+        409: {"description": "Queue changed or confirmation required"},
+        413: {"description": "Request too large"},
+        415: {"description": "Expected JSON"},
+        422: {"description": "Invalid configuration"},
+        429: {"description": "Rate limit exceeded"},
+    },
+)
+@limiter.limit("10/minute")
+async def queue_recovery(request: Request) -> dict[str, int]:
+    actor, command = await _command(request, QueueCommand)
+    try:
+        affected = await database.recover_queue(command, AdminWrite(request, actor))
+    except database.StreamChangedError:
+        raise HTTPException(409, "Queue changed or confirmation required") from None
+    return {"affected": affected}
+
+
+@connections_router.patch(
+    "/sync",
+    responses={
+        401: {"description": "Session required"},
+        403: {"description": "Administrator access and CSRF validation required"},
+        409: {"description": "Settings changed, Apple authorization unavailable or operation in progress"},
+        413: {"description": "Request too large"},
+        415: {"description": "Expected JSON"},
+        422: {"description": "Invalid configuration"},
+        429: {"description": "Rate limit or Apple cooldown"},
+        502: {"description": "Directory sync failed"},
+        503: {"description": "SCIM unavailable"},
+    },
+)
+@limiter.limit("5/minute")
+async def manual_sync(request: Request) -> dict[str, Any]:
+    actor, command = await _command(request, SyncCommand)
+    if cooldown := sync_retry_after():
+        raise HTTPException(429, "Apple rate limit cooldown", headers={"Retry-After": str(cooldown)})
+    return await run_manual_sync(
+        authority=AdminWrite(request, actor),
+        expected_revision=int(command.revision),
+        expected_authorization=command.authorization_revision,
+    )
 
 
 def _candidate(current: database.Stream | None, body: ReceiverCommand) -> database.Stream:

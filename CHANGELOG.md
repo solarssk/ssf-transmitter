@@ -10,6 +10,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
 ## [Unreleased]
 
 ### Added
+- Recover blocked SETs or discard deliveries from the console with a queue snapshot, confirmation and redacted audit. Run Apple SCIM on demand with saved settings and see operation/cooldown status, startup preflight and public signing-key metadata.
 - Add a beta [setup guide](docs/Admin-OIDC.md#set-up-ssf) and console tabs for status, SSF streams, webhooks, deliveries, directory sync and OIDC. Administrators can test the receiver, monitor incoming requests, authorize Apple and verify login changes. Encrypted webhook and OIDC settings override deployment defaults. See the [recovery flags](docs/Admin-OIDC.md#change-or-recover-sign-in).
 - Add optional [OIDC console sign-in](docs/Admin-OIDC.md), administrator and viewer groups, local logout and session-bound Apple authorization. Leave disabled for the existing Apple flow. Omit query parameters from Uvicorn access logs.
 - Keep the latest 500 SCIM runs and 500 queued SET outcomes separately in SQLite. Store timestamps, counters and fixed categories without account details or payloads.

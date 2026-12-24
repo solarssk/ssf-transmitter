@@ -311,7 +311,7 @@ async def test_sync_accounts_for_source_exclusions(monkeypatch, valid, missing, 
     _directory(monkeypatch, FakeResponse(200, _page(rows)))
     batch = await authentik.get_users()
 
-    async def reconcile(token, users, result):
+    async def reconcile(token, users, result, authorize_write):
         result.unchanged = len(users)
         result.skipped -= len(users)
 

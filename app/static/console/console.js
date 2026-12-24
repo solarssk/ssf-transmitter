@@ -82,6 +82,7 @@ for (const link of document.querySelectorAll('.status-row a[href^="#"]')) {
 }
 
 function endSession() {
+  if (expired) return;
   expired = true;
   if (admin) stopListening();
   el("setup").hidden = true;
@@ -93,10 +94,14 @@ function endSession() {
   el("login").hidden = false;
   text("title", "Session ended");
   text("freshness", "");
+  if (admin && syncRunning) {
+    text("notice", "Sync outcome unknown. Apple may already have changed accounts. After signing in, check Apple Business Manager and history before retrying.");
+    el("notice").hidden = false;
+  }
 }
 
 async function request(endpoint, changes) {
-  const options = {cache: "no-store", redirect: "error", signal: AbortSignal.timeout(25000)};
+  const options = {cache: "no-store", redirect: "error", signal: AbortSignal.timeout(endpoint === "sync" ? 300000 : 25000)};
   if (changes) {
     options.method = "PATCH";
     options.headers = {"Content-Type": "application/json", "X-CSRF-Token": el("logout").elements.csrf.value};
@@ -328,7 +333,7 @@ function updateForm() {
     el("authorize").disabled = edited || saving || loadingSettings || !settings || needsReload;
     el("authorize").title = edited ? "Save or discard changes before authorizing" : "";
   }
-  if (admin) guideControls();
+  if (admin) { guideControls(); updateRecoveryControls(); }
   text("save-status", edited ? "Unsaved changes" : "");
 }
 

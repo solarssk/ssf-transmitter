@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hmac
+import json
 import logging
+import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -14,12 +17,13 @@ import aiosqlite
 from pydantic import BaseModel, ConfigDict
 
 from app import database
-from app.runtime_settings import InvalidStoredSettings
+from app.runtime_settings import InvalidStoredSettings, StaleRevision
 from app.scim.apple import SyncResult
 from app.scim.coordination import AppleScimBusy
 
 logger = logging.getLogger(__name__)
 _HISTORY_LIMIT = 500
+_authorization_revision_key = secrets.token_bytes(32)
 type Trigger = Literal["manual", "scheduled", "authorization"]
 type StopReason = Literal["rate_limited", "authorization_failed", "stopped"]
 type Stage = Literal["settings", "apple_token", "source_directory", "reconciliation"]
@@ -58,6 +62,7 @@ class SyncRun:
     stage: Stage = "apple_token"
     result: SyncResult | None = None
     authorization_id: str | None = None
+    history_recorded: bool = False
 
     async def bind_authorization(self) -> None:
         """Read the grant identity while the full SCIM operation is locked."""
@@ -72,6 +77,13 @@ class SyncRun:
             # Unknown identity must never match either a legacy grant or a saved ID.
             self.authorization_id = ""
             logger.warning("Could not identify Apple authorization for sync history")
+
+    @property
+    def authorization_revision(self) -> str | None:
+        """Opaque snapshot of the grant, including legacy grants without an ID."""
+        if self.authorization_id == "":
+            return None
+        return hmac.digest(_authorization_revision_key, json.dumps(self.authorization_id).encode(), "sha256").hex()
 
     def outcome(self, trigger: Trigger) -> SyncOutcome:
         result = self.result
@@ -126,6 +138,7 @@ async def record_delivery(outcome: Delivery) -> None:
 async def _record_sync(trigger: Trigger, run: SyncRun) -> None:
     try:
         await _append("sync", run.outcome(trigger).model_dump_json(), run.authorization_id)
+        run.history_recorded = True
     except Exception:
         logger.warning("Could not save SCIM sync history")
 
@@ -136,7 +149,7 @@ async def track_sync(trigger: Trigger) -> AsyncIterator[SyncRun]:
     run = SyncRun()
     try:
         yield run
-    except AppleScimBusy:
+    except AppleScimBusy, StaleRevision:
         raise
     except Exception as exc:
         if isinstance(exc, InvalidStoredSettings):

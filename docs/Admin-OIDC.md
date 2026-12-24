@@ -111,7 +111,16 @@ to preserve them. Replacing the destination requires a new token.
 Changing the audience, destination, credentials or subscriptions can discard
 pending deliveries. Deletion removes the stream and its pending events.
 Check the confirmation count first. A conflict requires a refresh.
-Use [queue recovery](API.md#get-ssfdeliverystatus) for blocked events.
+Open **Deliveries → Queue recovery** to retry blocked events after correcting the
+receiver or restoring the encryption key. The panel groups failures by safe
+categories (key, invalid event, receiver or other), without exposing SETs or
+receiver response bodies. Discarding pending or blocked events is irreversible.
+Review the counts and confirm the action; changes to queue membership or a
+blocked delivery being retried and blocked again, or changes to receiver configuration,
+invalidate the confirmation. Retried deliveries that no longer match their original
+receiver remain blocked instead of being cancelled; the count requeued is not a
+count delivered. Recovery actions are recorded in the settings audit history.
+The [management API](API.md#get-ssfdeliverystatus) remains available for automation.
 
 ### Manage webhook intake
 
@@ -180,7 +189,18 @@ A field marked **Locked by ENV** is controlled by its deployment variable.
 Change or remove that variable and restart the service. Removing it can
 reactivate an older database override. Check the effective scope again.
 Authorization uses the saved settings and starts a sync. Save or discard
-pending edits first.
+pending edits first. **Sync now** uses the saved scope and update mode, and
+requires confirmation of the current Apple authorization and settings. A new Apple
+grant invalidates an outstanding confirmation. It is unavailable while settings are unsaved, an Apple
+operation is in progress, or Apple has imposed a cooldown. Refresh the panel
+for the current cooldown and authorization status. The result and redacted
+history distinguish completed, partial and failed runs. The console checks the
+operator session before every Apple write; a revoked session stops further writes
+but cannot undo requests already dispatched. If the session ends during sync,
+the sign-in screen warns that Apple account changes may already have occurred. If a browser request times out after
+five minutes or loses its connection, its outcome is unknown. A result marked
+**History not saved** means the live outcome was received but could not be persisted.
+In both cases review Apple Business Manager and the refreshed history before retrying.
 
 ## Reading the status
 
@@ -191,6 +211,10 @@ payloads, credentials or user identifiers appear in these lists.
 The overview loads on entry and on **Refresh**. Times use the browser's time
 zone. After a minute the snapshot is marked out of date. A failed refresh
 labels the previous data as stale. An expired session hides it on refresh.
+The administrator overview also shows the actual image version, startup preflight
+result and public signing-key ID/algorithm/count. This is not a live connectivity
+test; use the receiver and webhook tests for that.
+
 Enable JavaScript for the overview. Preserve the console's per-response Content Security Policy through the proxy.
 The guide uses local Tabler components and icons. It requires no CDN or additional service.
 

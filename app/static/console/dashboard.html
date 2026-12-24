@@ -19,7 +19,7 @@ $icons
     <button role="tab" id="tab-access" aria-controls="access" aria-selected="false" tabindex="-1" data-manage hidden><svg aria-hidden="true"><use href="#i-shield-lock"/></svg>OIDC</button>
   </div>
 </header>
-<main id="workspace" class="wrap" tabindex="-1" data-connections="$root/connections" data-receiver="$root/receiver" data-webhook="$root/webhook" data-probe="$root/webhook-test" data-oidc="$root/oidc" data-overview="$root/overview" data-settings="$root/settings" data-admin="$admin">
+<main id="workspace" class="wrap" tabindex="-1" data-connections="$root/connections" data-receiver="$root/receiver" data-webhook="$root/webhook" data-probe="$root/webhook-test" data-oidc="$root/oidc" data-queue="$root/queue" data-sync="$root/sync" data-overview="$root/overview" data-settings="$root/settings" data-admin="$admin">
   <div class="heading">
     <div><h1 id="title">Overview</h1><p id="subtitle">Monitor service health and recent activity.</p></div><div class="heading-actions">
     <button id="setup" hidden><svg aria-hidden="true"><use href="#i-list-check"/></svg><span id="setup-label">Setup guide</span></button>
@@ -47,6 +47,12 @@ $icons
         </div><div class="card-footer issuer"><span>SSF issuer</span><code id="issuer">$issuer</code></div>
       </div>
       <div class="card"><div class="card-header"><svg aria-hidden="true"><use href="#i-list-check"/></svg><h2>Recent activity</h2></div><div class="card-body rows"><ul id="activity"></ul></div></div>
+      <div class="card" id="diagnostics" hidden><div class="card-header"><svg aria-hidden="true"><use href="#i-key"/></svg><h2>Diagnostics</h2></div><div class="card-body rows">
+        <dl class="times"><div><dt>Running version</dt><dd id="running-version"></dd></div>
+          <div><dt>Startup preflight</dt><dd id="preflight"></dd></div><div><dt>Signing key</dt><dd id="key-id"></dd></div>
+          <div><dt>Signing algorithm / published keys</dt><dd id="key-info"></dd></div></dl>
+        <p>Preflight reflects the last startup, not a live connectivity test.</p>
+      </div></div>
     </section>
     <section role="tabpanel" id="deliveries" aria-labelledby="tab-deliveries" tabindex="0" hidden>
       <div class="card"><div class="card-header"><svg aria-hidden="true"><use href="#i-send"/></svg><h2>Delivery queue</h2></div><div class="card-body">
@@ -58,12 +64,16 @@ $icons
         </dl>
         </div><div class="card-footer" id="capacity"></div>
       </div>
+      <div class="card" id="queue-recovery" hidden><div class="card-header"><svg aria-hidden="true"><use href="#i-list-check"/></svg><h2>Queue recovery</h2></div>
+        <div class="card-body stack"><p id="blocked-reasons"></p><p>Restore the encryption key or fix the receiver before retrying. Discarding events is irreversible.</p><output id="queue-result" aria-live="polite"></output></div>
+        <div class="card-footer actions"><button id="retry-blocked">Retry blocked</button><button id="discard-blocked" class="danger">Discard blocked</button><button id="discard-pending" class="danger">Discard pending</button></div>
+      </div>
       <div class="card"><div class="card-header"><svg aria-hidden="true"><use href="#i-list-check"/></svg><h2>Delivery history</h2></div><div class="card-body rows">
         <p id="accepted"></p>
         <ul id="attempts"></ul>
         <details><summary>How to check delivery</summary>
           <p>Only an empty HTTP 202 confirms receipt. Check the receiver and proxy if events are pending.
-          For blocked events, fix the receiver or restore the encryption key before retrying through the management API.</p>
+          For blocked events, fix the receiver or restore the encryption key before retrying.</p>
         </details>
       </div></div>
     </section>
@@ -80,7 +90,8 @@ $icons
               <div><dt>Next sync</dt><dd id="next"></dd></div>
             </dl>
           </div>
-          <div class="card-footer actions" id="apple-actions">$connect</div>
+          <div class="card-body stack" id="sync-operation" hidden><p id="sync-availability"></p><output id="manual-sync-result" aria-live="polite"></output></div>
+          <div class="card-footer actions" id="apple-actions"><button id="manual-sync" hidden>Sync now</button>$connect</div>
         </div>
         <div class="card settings" id="settings-panel" hidden>
           <div class="card-header"><svg aria-hidden="true"><use href="#i-users"/></svg><h2>Sync settings</h2></div>

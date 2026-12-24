@@ -693,3 +693,27 @@ async def test_history_failure_cannot_resend_an_accepted_set(queued_stream, monk
     assert await outbox.deliver_pending() == 0
     push.assert_awaited_once()
     assert "Could not save SET delivery history" in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mutation", ["DELETE FROM streams", "UPDATE streams SET aud = 'changed'"])
+async def test_recovered_delivery_for_changed_stream_stays_blocked(queued_stream, monkeypatch, mutation):
+    db_path, stream = queued_stream
+    await _enqueue(stream)
+    [item] = await database.get_due_outbox()
+    await database.block_outbox_item(item.id, "receiver_invalid_audience")
+    async with aiosqlite.connect(db_path) as db:
+        await db.execute(mutation)
+        await db.commit()
+    assert await database.requeue_blocked_outbox() == 1
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(outbox, "push_signed_set", push)
+    assert await outbox.deliver_pending() == 1
+    assert (await database.get_outbox_status())["blocked"] == 1
+    assert (await database.read_queue_recovery()).reasons == {"destination": 1}
+    push.assert_not_awaited()
+    await database.save_stream(stream)
+    assert await database.requeue_blocked_outbox() == 1
+    assert await outbox.deliver_pending() == 1
+    assert (await database.get_outbox_status())["stored"] == 0
+    push.assert_awaited_once()

@@ -134,3 +134,24 @@ async def test_history_identity_lookup_failure_cannot_claim_current_grant(scim_s
     run = SyncRun()
     await run.bind_authorization()
     assert run.authorization_id == ""
+
+
+async def test_init_migrates_queue_recovery_generation_without_deleting_events(scim_settings_db):
+    from app import database
+
+    async with aiosqlite.connect(scim_settings_db) as db:
+        await db.execute("DROP TRIGGER set_outbox_recovery_generation")
+        await db.execute("ALTER TABLE set_outbox DROP COLUMN recovery_generation")
+        await db.execute(
+            "INSERT INTO set_outbox (stream_id,payload,created_at,next_attempt_at,status) "
+            "VALUES ('stream','opaque',1,1,'blocked')"
+        )
+        await db.commit()
+    await database.init_db()
+    before = await database.read_queue_recovery()
+    assert before.blocked == 1
+    assert await database.requeue_blocked_outbox() == 1
+    await database.block_outbox_item(1, "payload_invalid")
+    after = await database.read_queue_recovery()
+    assert after.blocked == 1
+    assert after.revision != before.revision
