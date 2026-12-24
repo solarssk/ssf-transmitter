@@ -140,13 +140,6 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: https://sonarcloud.io
 
-      - name: Report SonarCloud PR findings
-        if: ${{ github.event_name == 'pull_request' && env.SONAR_TOKEN != '' }}
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: python scripts/report-sonar-pr.py
-
       - name: Check for unused/missing dependencies
         run: deptry .
 

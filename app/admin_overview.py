@@ -71,12 +71,21 @@ async def read_overview(*, scim_enabled: bool) -> Overview:
         syncs = await db.execute_fetchall(
             "SELECT finished_at, outcome FROM operation_history WHERE kind = 'sync' ORDER BY id DESC LIMIT 6"
         )
+        latest = await _first(
+            db,
+            "SELECT finished_at, outcome FROM operation_history WHERE kind = 'sync' "
+            "AND authorization_id IS (SELECT value FROM runtime_settings WHERE key = 'apple.authorization') "
+            "ORDER BY id DESC LIMIT 1",
+        )
         complete = await _first(
             db,
             "SELECT finished_at FROM operation_history WHERE kind = 'sync' "
+            "AND authorization_id IS (SELECT value FROM runtime_settings WHERE key = 'apple.authorization') "
             "AND json_extract(outcome, '$.status') = 'ok' "
             "ORDER BY id DESC LIMIT 1",
         )
+    if grant is None:
+        latest = complete = None
     attempts = [(stamp, Delivery(value)) for stamp, value in deliveries]
     runs = [(stamp, SyncOutcome.model_validate_json(value)) for stamp, value in syncs]
     return Overview(
@@ -95,7 +104,7 @@ async def read_overview(*, scim_enabled: bool) -> Overview:
         apple_grant_stored=grant is not None,
         next_sync_at=sync_schedule().next_sync_at if scim_enabled else None,
         syncs=runs,
-        last_sync_at=runs[0][0] if runs else None,
-        last_sync=runs[0][1] if runs else None,
+        last_sync_at=latest[0] if latest else None,
+        last_sync=SyncOutcome.model_validate_json(latest[1]) if latest else None,
         last_complete_at=complete[0] if complete else None,
     )

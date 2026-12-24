@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import re
 import secrets
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from urllib.parse import urlsplit
 
 import aiosqlite
@@ -16,10 +17,12 @@ from fastapi import HTTPException
 
 from app import database, runtime_settings
 from app.admin_oidc import Provider, _origin
-from app.admin_sessions import Grants
+from app.admin_sessions import AdminWrite, Grants
 from app.config import Settings
 from app.crypto import decrypt_sensitive_data, encrypt_sensitive_data
 from app.models import LoginCommand, WebhookCommand
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, repr=False)
@@ -27,14 +30,16 @@ class Webhook:
     mode: str
     credential: str
     enabled: bool
+    credential_from_env: bool = False
 
     @classmethod
     def initial(cls, cfg: Settings) -> Webhook:
         mode = cfg.ssf_webhook_auth_mode
-        return cls(mode, (cfg.ssf_webhook_token or "") if mode == "bearer" else cfg.ssf_webhook_secret, True)
+        return cls(mode, (cfg.ssf_webhook_token or "") if mode == "bearer" else cfg.ssf_webhook_secret, True, True)
 
     def updated(self, body: WebhookCommand, cfg: Settings) -> Webhook:
         key = body.credential.get_secret_value() if body.credential else ""
+        from_env = not key and self.credential_from_env
         if key:
             if len(key) < 32 or not key.isascii() or not key.isprintable() or key.strip() != key:
                 raise ValueError
@@ -44,7 +49,7 @@ class Webhook:
             raise ValueError
         if not key or hmac.compare_digest(key.encode(), cfg.ssf_management_token.encode()):
             raise ValueError
-        return Webhook(body.mode, key, body.enabled)
+        return Webhook(body.mode, key, body.enabled, from_env)
 
 
 def proposed_provider(current: Provider, body: LoginCommand) -> Provider:
@@ -92,7 +97,7 @@ class Integrations:
             try:
                 self._restore_record(key, ciphertext)
             except Exception:
-                raise RuntimeError("Cannot load encrypted console settings. Check the key and deployment.") from None
+                self._quarantine(key)
 
     def _restore_record(self, key: str, ciphertext: str) -> None:
         record = json.loads(decrypt_sensitive_data(ciphertext))
@@ -115,19 +120,51 @@ class Integrations:
         else:
             raise ValueError
 
+    def _quarantine(self, key: str) -> None:
+        if key == "console.webhook":
+            self.webhook = replace(Webhook.initial(self.cfg), enabled=False)
+            self.overridden = True
+            logger.warning(
+                "Cannot load encrypted webhook settings; intake paused. Restore the key or use ENV recovery."
+            )
+        elif key == "console.oidc":
+            self.provider = None
+            logger.warning(
+                "Cannot load encrypted OIDC settings; console sign-in disabled. Restore the key or use ENV recovery."
+            )
+        else:
+            raise RuntimeError("Unknown encrypted console setting")
+
     def _restore_webhook(self, hook: Webhook) -> None:
-        if hook.mode not in ("hmac", "bearer") or not hook.credential or type(hook.enabled) is not bool:
+        if type(hook.enabled) is not bool or type(hook.credential_from_env) is not bool:
+            raise ValueError
+        if hook.credential_from_env:
+            hook = replace(Webhook.initial(self.cfg), enabled=hook.enabled)
+        if hook.mode not in ("hmac", "bearer") or not hook.credential:
             raise ValueError
         if hmac.compare_digest(hook.credential.encode(), self.cfg.ssf_management_token.encode()):
             raise ValueError
         self.webhook = hook
         self.overridden = True
 
-    async def save(self, name: str, value: Webhook | Provider, revision: str, actor: str) -> None:
+    def _publish(self, name: str, value: Webhook | Provider, authority: AdminWrite) -> None:
+        if isinstance(value, Webhook):
+            self.webhook = value
+            self.overridden = True
+            self.last_received = None
+        else:
+            self.provider = value
+            authority.sessions.reset_grants(value.grants)
+        self.revision[name] = secrets.token_hex(16)
+
+    async def save(self, name: str, value: Webhook | Provider, revision: str, authority: AdminWrite) -> None:
         async with self.lock:
             self.check(name, revision)
             key = "console." + name
-            encrypted = encrypt_sensitive_data(json.dumps({"key": key, "data": asdict(value)}))
+            data = asdict(value)
+            if isinstance(value, Webhook) and value.credential_from_env:
+                data["credential"] = ""
+            encrypted = encrypt_sensitive_data(json.dumps({"key": key, "data": data}))
             now = int(time.time())
             async with aiosqlite.connect(database.settings.database_path) as db:
                 await db.execute("BEGIN IMMEDIATE")
@@ -135,12 +172,5 @@ class Integrations:
                     "INSERT OR REPLACE INTO runtime_settings (key, value, updated_at) VALUES (?, ?, ?)",
                     (key, encrypted, now),
                 )
-                await runtime_settings.audit_change(db, actor, [key], now)
-                await db.commit()
-            if isinstance(value, Webhook):
-                self.webhook = value
-                self.overridden = True
-                self.last_received = None
-            else:
-                self.provider = value
-            self.revision[name] = secrets.token_hex(16)
+                await runtime_settings.audit_change(db, authority.actor.subject, [key], now)
+                await authority.commit(db, lambda: self._publish(name, value, authority))

@@ -221,7 +221,7 @@ function showDirectoryBadges(data) {
 function showDirectory(data) {
   showDirectoryBadges(data);
   const stored = data.apple_grant_stored;
-  text("sync-help", "Last sync · " + date(data.last_sync_at, "None yet"));
+  text("sync-help", "Current grant · " + date(data.last_sync_at, "No sync yet"));
   text("open-directory", admin ? "Manage sync" : "View sync");
   text("ran", date(data.last_sync_at));
   text("complete", date(data.last_complete_at));
@@ -262,6 +262,7 @@ async function refresh() {
     text("freshness", "Updated " + clock.format(data.observed_at * 1000));
     staleTimer = setTimeout(() => text("freshness", "Out of date"), 60000);
     if (admin && !operating && !review.open) await loadConnections(first);
+    if (expired) return;
     el("snapshot").hidden = false;
     if (admin && !el("directory").hidden && !dirty() && !saving && !review.open) {
       await loadSettings();
@@ -448,13 +449,14 @@ editor.onsubmit = event => {
   const patch = changes();
   const lines = Object.entries(patch).map(([field, value]) =>
     labels[field] + " · " + describe(field, settings.values[field]) + " → " + describe(field, value));
+  const revision = settings.revision;
   const scopeChanged = Object.hasOwn(patch, "group_id");
   const warnings = ["These settings apply from the next sync."];
   if (scopeChanged) warnings.push(patch.group_id ? "Only members of this group will be included." :
     "This removes the group filter and includes all internal users.");
   if (patch.allow_username_recovery) warnings.push("Confirm that matching Apple accounts belong to the same users.");
   confirmAction("Review changes", lines, warnings.join(" "), scopeChanged ? "Confirm scope and save" : "Save changes",
-    () => save({...patch, revision:settings.revision, confirm_scope:scopeChanged}));
+    () => save({...patch, revision, confirm_scope:scopeChanged}));
 };
 el("discard").onclick = () => needsReload ? loadSettings() : populate(settings);
 el("reload").onclick = async () => {

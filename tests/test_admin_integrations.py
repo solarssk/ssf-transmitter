@@ -71,16 +71,16 @@ def test_switch_to_sibling_issuer_and_keep_secret_for_group_change():
 def test_restore_rejects_invalid_webhook_override(data):
     state = Integrations(_provider(), settings)
     cipher = encrypt_sensitive_data(json.dumps({"key": "console.webhook", "data": data}))
-    with pytest.raises(RuntimeError, match="Cannot load encrypted console settings"):
-        state.restore({"console.webhook": cipher}, deployment_login=False)
-    assert state.webhook == Webhook.initial(settings)
+    state.restore({"console.webhook": cipher}, deployment_login=False)
+    assert state.webhook == replace(Webhook.initial(settings), enabled=False)
+    assert state.overridden
 
 
 def test_restore_rejects_mismatched_encrypted_record():
     state = Integrations(None, settings)
     cipher = encrypt_sensitive_data(json.dumps({"key": "console.oidc", "data": {}}))
-    with pytest.raises(RuntimeError):
-        state.restore({"console.webhook": cipher}, deployment_login=False)
+    state.restore({"console.webhook": cipher}, deployment_login=False)
+    assert not state.webhook.enabled
     state.restore({"console.oidc": cipher}, deployment_login=False)
     assert state.provider is None
 
@@ -97,3 +97,19 @@ def test_restore_rejects_unknown_encrypted_record():
     cipher = encrypt_sensitive_data(json.dumps({"key": "console.unknown", "data": {}}))
     with pytest.raises(RuntimeError):
         state.restore({"console.unknown": cipher}, deployment_login=False)
+
+
+def test_corrupt_oidc_override_disables_login_but_preserves_webhook():
+    state = Integrations(_provider(), settings)
+    state.restore({"console.oidc": "unreadable"}, deployment_login=False)
+    assert state.provider is None
+    assert state.webhook.enabled
+
+
+def test_environment_owned_intake_restores_current_deployment_credential():
+    cfg = replace(settings, ssf_webhook_auth_mode="bearer", ssf_webhook_token="new-secret" * 4)
+    state = Integrations(None, cfg)
+    data = {"mode": "hmac", "credential": "", "enabled": False, "credential_from_env": True}
+    cipher = encrypt_sensitive_data(json.dumps({"key": "console.webhook", "data": data}))
+    state.restore({"console.webhook": cipher}, deployment_login=False)
+    assert state.webhook == Webhook("bearer", cfg.ssf_webhook_token, False, True)

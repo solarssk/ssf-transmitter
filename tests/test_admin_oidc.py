@@ -307,7 +307,8 @@ def test_apple_handoff_requires_initiating_session_and_valid_csrf(browser, provi
     exchange.assert_not_awaited()
     assert browser.get(APPLE_CALLBACK, params=params).status_code == 200
     assert browser.get(APPLE_CALLBACK, params=params).status_code == 403
-    exchange.assert_awaited_once_with("apple-code")
+    assert exchange.await_args.args == ("apple-code",)
+    assert exchange.await_args.kwargs["authority"].actor.role is admin_sessions.Role.ADMIN
 
 
 def test_capacity_failures(browser, provider, monkeypatch):
@@ -706,8 +707,8 @@ def test_hook_rotation_persistence_and_local_probe(settings_client, provider, ca
     assert not restored.webhook.enabled
     assert restored.webhook.credential == value
     assert value not in client.get(CONNECTIONS).text + caplog.text + str(rows)
-    with pytest.raises(RuntimeError):
-        restored.restore({"console.webhook": "broken"}, deployment_login=False)
+    restored.restore({"console.webhook": "broken"}, deployment_login=False)
+    assert not restored.webhook.enabled
 
 
 def test_oidc_trial_only_commits_after_admin_callback(settings_client, provider, caplog):
@@ -891,3 +892,142 @@ def test_trial_rejects_replaced_admin_session(settings_client, provider):
     client.cookies.set(SESSION_COOKIE, other.cookies.get(SESSION_COOKIE))
     assert client.get(CALLBACK, params={"code": "private-code", "state": state}).status_code == 403
     assert len(provider.exchanges) == 2
+
+
+def test_receiver_revocation_during_verification_rolls_back(settings_client, provider, monkeypatch):
+    import asyncio
+
+    from starlette.responses import Response
+
+    from app import database
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    state = client.get(CONNECTIONS).json()["receiver"]
+    cookie = client.cookies.get(SESSION_COOKIE)
+
+    async def verify(_stream):
+        client.app.state.admin_sessions.logout(Response(), cookie, "")
+        return True
+
+    monkeypatch.setattr("app.routes.streams.push_verification_set", verify)
+    payload = {
+        "revision": state["revision"],
+        "action": "register",
+        "audience": "new",
+        "endpoint": "https://receiver.example.org/events",
+        "events": state["supported"],
+    }
+    assert client.patch(RECEIVER, json=payload, headers=headers).status_code == 401
+    assert asyncio.run(database.get_first_stream()) is None
+
+
+@pytest.mark.parametrize("kind", ["receiver", "webhook", "oidc", "directory"])
+def test_console_revocation_at_database_boundary(settings_client, provider, monkeypatch, kind):
+    import asyncio
+
+    from starlette.responses import Response
+
+    from app import database, runtime_settings
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    data = client.get(CONNECTIONS).json()
+    cookie = client.cookies.get(SESSION_COOKIE)
+    state = client.app.state.integrations
+    original = runtime_settings.audit_change
+
+    async def revoke_after_audit(*args, **kwargs):
+        revision = await original(*args, **kwargs)
+        client.app.state.admin_sessions.logout(Response(), cookie, "")
+        return revision
+
+    monkeypatch.setattr(runtime_settings, "audit_change", revoke_after_audit)
+    if kind == "receiver":
+        proposal = {
+            "revision": data["receiver"]["revision"],
+            "action": "register",
+            "audience": "apple",
+            "endpoint": "https://receiver.example.org/events",
+            "events": data["receiver"]["supported"],
+        }
+        result = client.patch(RECEIVER, headers=headers, json=proposal)
+    elif kind == "webhook":
+        proposal = {"revision": data["webhook"]["revision"], "mode": data["webhook"]["mode"], "enabled": False}
+        result = client.patch(HOOK, headers=headers, json=proposal)
+    elif kind == "directory":
+        result = client.patch(SETTINGS_URL, headers=headers, json={"revision": 0, "sync_interval": 120})
+    else:
+        proposal = {**data["oidc"], "admin_group": "new-admin"}
+        del proposal["callback"]
+        trial = client.patch(TRIAL, json=proposal, headers=headers)
+        assert trial.status_code == 200
+        provider.params = {k: v[0] for k, v in parse_qs(urlsplit(trial.json()["url"]).query).items()}
+        provider.claims["groups"] = ["new-admin"]
+        result = client.get(CALLBACK, params={"code": "private-code", "state": provider.params["state"]})
+    assert result.status_code == 401
+    assert asyncio.run(database.get_first_stream()) is None
+    assert asyncio.run(database.init_db()) == {}
+    assert asyncio.run(runtime_settings.recent_changes()) == []
+    assert state.webhook.enabled
+    assert state.provider.grants.admin_group == ADMIN
+
+
+def test_pause_only_keeps_environment_credential_ownership(settings_client, provider):
+    import asyncio
+    import json
+
+    from app import database
+    from app.admin_integrations import Integrations
+    from app.crypto import decrypt_sensitive_data
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    hook = client.get(CONNECTIONS).json()["webhook"]
+    payload = {"revision": hook["revision"], "mode": hook["mode"], "enabled": False}
+    assert client.patch(HOOK, headers=headers, json=payload).status_code == 200
+    rows = asyncio.run(database.init_db())
+    saved = json.loads(decrypt_sensitive_data(rows["console.webhook"]))["data"]
+    assert saved["credential_from_env"] is True
+    assert saved["credential"] == ""
+    cfg = replace(config.settings, ssf_webhook_auth_mode="bearer", ssf_webhook_token="rotated" * 6)
+    restored = Integrations(None, cfg)
+    restored.restore(rows, deployment_login=False)
+    assert restored.webhook.credential == cfg.ssf_webhook_token
+    assert restored.webhook.mode == "bearer"
+    assert not restored.webhook.enabled
+
+
+def test_apple_grant_cannot_commit_after_session_revoked(settings_client, provider, monkeypatch):
+    import asyncio
+
+    from starlette.responses import Response
+
+    from app import database
+    from app.scim import token
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    redirect = client.post(CONNECT, headers=headers)
+    state = parse_qs(urlsplit(redirect.headers["location"]).query)["state"][0]
+    cookie = client.cookies.get(SESSION_COOKIE)
+    monkeypatch.setattr(token, "settings", database.settings)
+    original = token.write_apple_credentials
+
+    async def revoke(*args, **kwargs):
+        await original(*args, **kwargs)
+        client.app.state.admin_sessions.logout(Response(), cookie, "")
+
+    monkeypatch.setattr(token, "write_apple_credentials", revoke)
+
+    def apple_response(_request):
+        return httpx.Response(200, json={"access_token": "new-apple-grant", "expires_in": 3600})
+
+    # The OIDC fixture replaces AsyncClient; replace it again with Apple's isolated response.
+    original_client = httpx._client.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: original_client(transport=httpx.MockTransport(apple_response), **kw)
+    )
+    result = client.get(APPLE_CALLBACK, params={"state": state, "code": "apple-code"})
+    assert result.status_code == 401
+    assert asyncio.run(token.load_tokens()) is None

@@ -38,7 +38,9 @@ This document covers the threat model, trust boundaries, and security properties
 and its callback establish a server-side session only after provider and group
 validation. Session cookies grant no machine permissions. Writes require CSRF
 validation. Only an administrator can initiate the Apple handoff, and the callback
-checks the originating session. Only administrators can read or change the four
+checks the originating session again before committing the grant. Configuration
+writes validate the initiating administrator at the commit boundary, serialized
+with session revocation. Only administrators can read or change the four
 directory options through `/admin/settings`. Writes require the current revision
 and explicit confirmation of any group scope change. Environment overrides stay
 locked for directory sync. Administrators can also manage the active stream,

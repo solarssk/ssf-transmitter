@@ -30,7 +30,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from app.admin_sessions import Role, require_session
+from app.admin_sessions import AdminWrite, Role, require_session
 from app.auth import require_management_auth
 from app.config import settings
 from app.history import track_sync
@@ -139,14 +139,15 @@ def apple_authorization_url(binding: str | None = None) -> str:
     return url
 
 
-def _check_callback_session(request: Request) -> None:
+def _check_callback_session(request: Request) -> AdminWrite | None:
     if request.app.state.admin_sessions is None:
-        return
+        return None
     session = require_session(request)
     states = request.query_params.getlist("state")
     binding = _pending_states.get(states[0], (0, None))[1] if len(states) == 1 else None
     if session.role is not Role.ADMIN or binding != session.apple_binding:
         raise HTTPException(403, "Apple authorization requires the initiating admin session")
+    return AdminWrite(request, session)
 
 
 @router.get(
@@ -176,8 +177,8 @@ async def apple_callback(
     error: str | None = None,
 ) -> dict | RedirectResponse:
     """Check the initiating browser before accepting an Apple OAuth result."""
-    _check_callback_session(request)
-    result = await callback(code=code, state=state, error=error)
+    authority = _check_callback_session(request)
+    result = await callback(code=code, state=state, error=error, authority=authority)
     if request.app.state.admin_sessions is not None and wants_html(request):
         return RedirectResponse(settings.public_url("/admin") + "#directory", status_code=303)
     return result
@@ -187,6 +188,8 @@ async def callback(
     code: str | None = None,
     state: str | None = None,
     error: str | None = None,
+    *,
+    authority: AdminWrite | None = None,
 ) -> dict:
     """Handle the redirect from Apple after the admin authorizes the connection.
 
@@ -213,7 +216,7 @@ async def callback(
         async with scim_operation():
             if not _consume_state(state):
                 raise HTTPException(status_code=400, detail="Invalid or expired OAuth state parameter")
-            expires_in, has_refresh_token = await _exchange_authorization_code(code)
+            expires_in, has_refresh_token = await _exchange_authorization_code(code, authority=authority)
     except AppleScimBusy as exc:
         logger.info("Apple SCIM: OAuth callback deferred — another sync or authorization is in progress")
         raise HTTPException(
@@ -233,13 +236,13 @@ async def callback(
     }
 
 
-async def _exchange_authorization_code(code: str) -> tuple[int, bool]:
+async def _exchange_authorization_code(code: str, *, authority: AdminWrite | None = None) -> tuple[int, bool]:
     """Exchange and store the authorization code without racing token refresh."""
     async with token_lock():
-        return await _exchange_authorization_code_locked(code)
+        return await _exchange_authorization_code_locked(code, authority=authority)
 
 
-async def _exchange_authorization_code_locked(code: str) -> tuple[int, bool]:
+async def _exchange_authorization_code_locked(code: str, *, authority: AdminWrite | None = None) -> tuple[int, bool]:
     """Exchange and persist an authorization code while the token lock is held."""
     callback_url = settings.public_url("/apple-scim/callback")
     try:
@@ -288,7 +291,7 @@ async def _exchange_authorization_code_locked(code: str) -> tuple[int, bool]:
         )
         expires_in = 3600
 
-    await save_tokens(access_token, refresh_token, expires_in)
+    await save_tokens(access_token, refresh_token, expires_in, authorization=True, authority=authority)
     logger.info(
         "Apple SCIM: authorization complete has_refresh_token=%s expires_in=%s",
         bool(refresh_token),
@@ -301,6 +304,7 @@ async def _background_sync() -> None:
     """Run the post-authorization sync using the latest stored token."""
     try:
         async with track_sync("authorization") as run, directory_sync(wait=True):
+            await run.bind_authorization()
             access_token = await get_valid_access_token()
             if not access_token:
                 logger.warning("Apple SCIM: initial sync skipped — no valid token")
@@ -372,6 +376,7 @@ async def sync() -> dict:
 
     try:
         async with track_sync("manual") as run, directory_sync() as options:
+            await run.bind_authorization()
             access_token = await get_valid_access_token()
             if not access_token:
                 raise HTTPException(

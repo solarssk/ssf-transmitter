@@ -79,7 +79,7 @@ An account disablement or password change in Authentik fires a webhook; the payl
 | 🗺️ | **CAEP event mapping** | Account-disablement and password-change Authentik events map to `session-revoked` and `credential-change` SETs. |
 | ✍️ | **Durable RS256-signed SET delivery** | Matching SETs are encrypted in SQLite before acknowledgement, then delivered with retry and SSRF/DNS-rebinding checks. |
 | 🚦 | **Defense in depth** | Receiver hostname allowlist, in-app rate limiting, and standard HTTP security headers on every response. |
-| 🔒 | **Encrypted delivery data** | Queued signed SETs and receiver tokens are Fernet-encrypted at rest in SQLite; management and webhook tokens never touch disk. |
+| 🔒 | **Encrypted delivery data** | Queued SETs, receiver tokens and explicitly saved console credential overrides are Fernet-encrypted in SQLite. The management token stays in deployment configuration. |
 | 🕵️ | **PII masked by default** | Email addresses are pseudonymised in logs unless explicitly opted out. |
 | 👥 | **Apple SCIM user sync** | Optional directory sync from Authentik to Apple Business Manager, scoped to a single group if you want. |
 | ✅ | **Startup preflight checks** | Clear ✅/⚠️/❌ output per check before the service starts serving traffic. |

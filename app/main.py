@@ -80,6 +80,7 @@ async def _run_scheduled_apple_scim_sync() -> None:
     logger.info("Apple SCIM: starting scheduled sync")
     try:
         async with track_sync("scheduled") as run, directory_sync(wait=True):
+            await run.bind_authorization()
             token = await get_valid_access_token()
             if not token:
                 logger.warning("Apple SCIM: skipping sync — no valid token; visit /apple-scim/authorize")

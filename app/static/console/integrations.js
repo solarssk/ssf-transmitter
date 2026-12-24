@@ -151,7 +151,7 @@ function renderForm(key, data) {
 async function loadConnections(first) {
   if (!admin || expired) return;
   const data = await request("connections");
-  if (expired) return;
+  if (expired || review.open) return;
   if (!connections) connections = {};
   for (const key of sections) {
     if (!unsaved.has(key)) {
@@ -200,14 +200,14 @@ function operationError(key, status) {
   return errors[status] || "Could not confirm the result. Refresh to check.";
 }
 
-async function operate(key, payload, message, endpoint = key) {
+async function operate(key, payload, message, endpoint = key, revision = connections[key].revision) {
   if (operating || expired) return;
   operating = true;
   if (key === "webhook" && endpoint !== "probe") stopListening();
   showResult(key, "Checking…");
   updateControls();
   try {
-    const result = await request(endpoint, {...payload,revision:connections[key].revision});
+    const result = await request(endpoint, {...payload,revision});
     await operationSucceeded(key, payload, endpoint, result, message);
   } catch (error) {
     showResult(key, operationError(key, error.status), true);
@@ -232,7 +232,7 @@ for (const key of sections) {
   };
 }
 function receiverAction(action, values = {}) {
-  const {pending,host} = connections.receiver;
+  const {pending,host,revision} = connections.receiver;
   const actionName = {register:"Register",edit:"Save changes",pause:"Pause",resume:"Resume",delete:"Delete"}[action];
   const warnings = {pause:"Pending events stay queued.",resume:"Verification runs before delivery resumes.",
     register:"A signed verification SET will be sent.",edit:"Changes apply only after the receiver accepts a verification SET.",
@@ -243,7 +243,7 @@ function receiverAction(action, values = {}) {
   const messages = {delete:"Stream deleted.",pause:"Stream paused."};
   confirmAction(actionName + "?", lines, warnings[action] + (risk ? " This may discard " + pending + " pending deliveries." : ""),
     actionName, () => operate("receiver", {action,...values,pending,confirm:true},
-      messages[action] || "Receiver verified · HTTP 202. Changes saved."));
+      messages[action] || "Receiver verified · HTTP 202. Changes saved.", "receiver", revision));
 }
 formFor("receiver").onsubmit = event => {
   event.preventDefault();
@@ -258,20 +258,22 @@ el("toggle-stream").onclick = () => receiverAction(connections.receiver.status =
 el("remove-stream").onclick = () => receiverAction("delete");
 formFor("webhook").onsubmit = event => {
   event.preventDefault();
+  const revision = connections.webhook.revision;
   const payload = {enabled:el("intake").checked,mode:el("auth-mode").value,credential:el("credential").value || null};
   confirmAction("Update Authentik webhook?", [payload.enabled ? "Receive events" : "Pause intake",payload.mode.toUpperCase()],
     payload.credential ? "Update the sender with the new credential. The old one stops working immediately." : "The change takes effect immediately.",
-    "Save webhook", () => operate("webhook", payload, "Webhook saved."));
+    "Save webhook", () => operate("webhook", payload, "Webhook saved.", "webhook", revision));
 };
 el("test-hook").onclick = () => operate("webhook", {}, "Local authentication and mapping passed.", "probe");
 formFor("oidc").onsubmit = event => {
   event.preventDefault();
   if (dirty() || [...unsaved].some(key => key !== "oidc")) return showResult("oidc", "Save or discard edits on other tabs first.", true);
+  const revision = connections.oidc.revision;
   const payload = {issuer:el("provider").value,client_id:el("client-id").value.trim(),client_secret:el("client-secret").value || null,
     admin_group:el("admins").value.trim(),viewer_group:el("viewers").value.trim() || null};
   confirmAction("Test administrator login?", [payload.issuer,"Admin group · " + payload.admin_group],
     "A successful admin login applies these settings and ends all console sessions. Sign in again to continue.",
-    "Continue to sign-in", () => operate("oidc", payload, "Administrator login verified."));
+    "Continue to sign-in", () => operate("oidc", payload, "Administrator login verified.", "oidc", revision));
 };
 for (const [id, source, key] of [["copy-hook","hook-url","webhook"],["copy-callback","callback","oidc"]]) {
   el(id).onclick = async () => {

@@ -14,6 +14,7 @@ from typing import Any
 
 import aiosqlite
 
+from app.admin_sessions import AdminWrite
 from app.config import settings
 from app.crypto import (
     EncryptedDataError,
@@ -269,10 +270,14 @@ async def init_db() -> dict[str, str]:
               id INTEGER PRIMARY KEY,
               kind TEXT NOT NULL CHECK (kind IN ('delivery', 'sync')),
               finished_at INTEGER NOT NULL,
-              outcome TEXT NOT NULL
+              outcome TEXT NOT NULL,
+              authorization_id TEXT
             )
             """
         )
+        columns = await db.execute_fetchall("PRAGMA table_info(operation_history)")
+        if not any(column[1] == "authorization_id" for column in columns):
+            await db.execute("ALTER TABLE operation_history ADD COLUMN authorization_id TEXT")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_history_kind_id ON operation_history(kind, id)")
         await db.execute(
             """
@@ -335,7 +340,7 @@ def prepare_stream(payload: dict[str, Any]) -> Stream:
 class ConsoleEdit:
     stream: Stream | None
     pending: int | None
-    actor: str
+    authority: AdminWrite
     action: str
 
     async def validate_and_audit(self, db: aiosqlite.Connection) -> None:
@@ -350,7 +355,14 @@ class ConsoleEdit:
             counts = list(await db.execute_fetchall("SELECT COUNT(*) FROM set_outbox WHERE status = 'pending'"))
             if counts[0][0] != self.pending:
                 raise StreamChangedError
-        await audit_change(db, self.actor, ["stream." + self.action], int(time.time()))
+        await audit_change(db, self.authority.actor.subject, ["stream." + self.action], int(time.time()))
+
+
+async def _commit_stream(db: aiosqlite.Connection, edit: ConsoleEdit | None) -> None:
+    if edit:
+        await edit.authority.commit(db)
+    else:
+        await db.commit()
 
 
 async def save_stream(stream: Stream, *, require_empty: bool = False, edit: ConsoleEdit | None = None) -> None:
@@ -381,7 +393,7 @@ async def save_stream(stream: Stream, *, require_empty: bool = False, edit: Cons
                 stream.created_at,
             ),
         )
-        await db.commit()
+        await _commit_stream(db, edit)
 
     logger.info(
         "Created SSF stream stream_id=%s aud=%s status=%s",
@@ -487,7 +499,7 @@ async def update_stream(
             """,
             (aud, endpoint_url, stored_endpoint_token, json.dumps(events_requested), status, stream.stream_id),
         )
-        await db.commit()
+        await _commit_stream(db, edit)
 
     updated = Stream(
         stream.stream_id,
@@ -524,7 +536,7 @@ async def delete_stream_by_id(stream_id: str, *, edit: ConsoleEdit | None = None
         cursor = await db.execute("DELETE FROM streams WHERE stream_id = ?", (stream_id,))
         if cursor.rowcount > 0:
             await db.execute("DELETE FROM set_outbox WHERE stream_id = ? AND status = 'pending'", (stream_id,))
-        await db.commit()
+        await _commit_stream(db, edit)
         deleted = cursor.rowcount > 0
     if deleted:
         logger.info("Deleted SSF stream stream_id=%s", sanitize_for_log(stream_id))

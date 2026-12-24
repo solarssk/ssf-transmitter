@@ -196,3 +196,56 @@ def test_viewers_cannot_consume_reserved_admin_capacity(store, monkeypatch):
     admin, _ = establish(store, [ADMIN], subject="operator")
     assert store.lookup(viewer).role is auth.Role.VIEWER
     assert store.lookup(admin).role is auth.Role.ADMIN
+
+
+@pytest.mark.anyio
+async def test_commit_and_publish_complete_despite_request_cancellation(store):
+    import asyncio
+
+    from starlette.requests import Request
+
+    current, actor = establish(store, [ADMIN])
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"cookie", f"{auth.SESSION_COOKIE}={current}".encode())],
+            "app": SimpleNamespace(state=SimpleNamespace(admin_sessions=store)),
+        }
+    )
+    authority = auth.AdminWrite(request, actor)
+    started, release = asyncio.Event(), asyncio.Event()
+    published = []
+
+    async def commit():
+        started.set()
+        await release.wait()
+
+    task = asyncio.create_task(authority.commit(SimpleNamespace(commit=commit), lambda: published.append(True)))
+    await started.wait()
+    assert store.mutation_lock.locked()
+    task.cancel()
+    await asyncio.sleep(0)
+    assert store.mutation_lock.locked()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert published == [True]
+    assert not store.mutation_lock.locked()
+
+
+@pytest.mark.parametrize("groups, deadline", [([VIEWER], None), ([ADMIN], -1)])
+def test_commit_authority_denies_viewer_or_expired_trial(store, groups, deadline):
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    current, actor = establish(store, groups)
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"cookie", f"{auth.SESSION_COOKIE}={current}".encode())],
+            "app": SimpleNamespace(state=SimpleNamespace(admin_sessions=store)),
+        }
+    )
+    with pytest.raises(HTTPException) as exc:
+        auth.AdminWrite(request, actor, deadline=deadline).check()
+    assert exc.value.status_code == 403

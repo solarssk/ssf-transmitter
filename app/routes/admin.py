@@ -13,7 +13,7 @@ from fastapi.responses import RedirectResponse
 from app import runtime_settings
 from app.admin_oidc import Client, Provider
 from app.admin_overview import Overview, read_overview
-from app.admin_sessions import LOGIN_COOKIE, SESSION_COOKIE, Role, Sessions, require_session, require_write
+from app.admin_sessions import LOGIN_COOKIE, SESSION_COOKIE, AdminWrite, Role, Sessions, require_session, require_write
 from app.admin_ui import dashboard, sign_in
 from app.config import Settings
 from app.models import ConsoleSettingsPatch
@@ -32,9 +32,10 @@ def _one(request: Request, name: str) -> str:
 
 
 async def _finish_login(request: Request, provider: Provider, sessions: Sessions, landing: str) -> Response:
-    pending = sessions.consume(
-        request.cookies.get(LOGIN_COOKIE, ""), _one(request, "state"), request.cookies.get(SESSION_COOKIE, "")
-    )
+    async with sessions.mutation_lock:
+        pending = sessions.consume(
+            request.cookies.get(LOGIN_COOKIE, ""), _one(request, "state"), request.cookies.get(SESSION_COOKIE, "")
+        )
     code = _one(request, "code")
     if pending is None or not code or "error" in request.query_params:
         raise HTTPException(400, "Invalid or expired sign-in")
@@ -61,12 +62,13 @@ async def _finish_login(request: Request, provider: Provider, sessions: Sessions
             or not subject.strip()
         ):
             raise HTTPException(403, "The proposed settings did not grant administrator access")
-        await request.app.state.integrations.save("oidc", provider, trial.revision, trial.operator.subject)
-        sessions.reset_grants(provider.grants)
+        authority = AdminWrite(request, trial.operator, deadline=pending.expires)
+        await request.app.state.integrations.save("oidc", provider, trial.revision, authority)
         sessions.logout(response, request.cookies[SESSION_COOKIE], "")
         return response
     try:
-        session = sessions.establish(response, subject=subject, groups=groups, issued_at=issued_at, login=pending)
+        async with sessions.mutation_lock:
+            session = sessions.establish(response, subject=subject, groups=groups, issued_at=issued_at, login=pending)
     except OverflowError:
         raise HTTPException(503, "Session capacity reached") from None
     if session is None:
@@ -211,6 +213,7 @@ def _settings_route(router: APIRouter) -> None:
                 expected_revision=patch.revision,
                 actor=session.subject,
                 confirm_scope=patch.confirm_scope,
+                authority=AdminWrite(request, session),
             )
         except runtime_settings.StaleRevision:
             raise HTTPException(409, "Settings have changed") from None
@@ -238,7 +241,8 @@ def _session_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> Non
     async def logout(request: Request) -> Response:
         await require_write(request, admin=False)
         response = RedirectResponse(landing if wants_html(request) else cfg.public_url("/"), status_code=303)
-        sessions.logout(response, request.cookies[SESSION_COOKIE], request.cookies.get(LOGIN_COOKIE, ""))
+        async with sessions.mutation_lock:
+            sessions.logout(response, request.cookies[SESSION_COOKIE], request.cookies.get(LOGIN_COOKIE, ""))
         return response
 
     @router.post(

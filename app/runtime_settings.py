@@ -18,6 +18,7 @@ from uuid import UUID
 import aiosqlite
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.admin_sessions import AdminWrite
 from app.config import _parse_apple_scim_update_mode, settings
 from app.scim.coordination import scim_operation, sync_schedule
 
@@ -179,7 +180,12 @@ async def audit_change(db: aiosqlite.Connection, actor: str, fields: list[str], 
 
 
 async def save_settings(
-    changes: dict[str, object], *, expected_revision: int, actor: str, confirm_scope: bool = False
+    changes: dict[str, object],
+    *,
+    expected_revision: int,
+    actor: str,
+    confirm_scope: bool = False,
+    authority: AdminWrite | None = None,
 ) -> Snapshot:
     """Save validated overrides and a redacted audit entry as one transaction."""
     changes = changes.copy()
@@ -215,9 +221,16 @@ async def save_settings(
                     (key, value, now),
                 )
         revision = await audit_change(db, actor, fields, now)
-        await db.commit()
-        if current.values.sync_interval != proposed.values.sync_interval:
-            sync_schedule().changed.set()
+
+        def publish() -> None:
+            if current.values.sync_interval != proposed.values.sync_interval:
+                sync_schedule().changed.set()
+
+        if authority is not None:
+            await authority.commit(db, publish)
+        else:
+            await db.commit()
+            publish()
         return Snapshot(revision, proposed.values, proposed.sources)
 
 

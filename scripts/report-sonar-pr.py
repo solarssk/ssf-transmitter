@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+logger = logging.getLogger(__name__)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -36,9 +39,12 @@ def main():
     if task["status"] != "SUCCESS":
         raise RuntimeError("SonarCloud analysis did not complete successfully")
     gate = read_api("qualitygates/project_status", analysisId=task["analysisId"])["projectStatus"]
-    print("Quality gate:", gate["status"])
+    logger.info("Quality gate: %s", gate["status"])
     for condition in gate["conditions"]:
-        print(json.dumps({key: condition.get(key) for key in ("metricKey", "status", "actualValue", "errorThreshold")}))
+        logger.info(
+            "%s",
+            json.dumps({key: condition.get(key) for key in ("metricKey", "status", "actualValue", "errorThreshold")}),
+        )
     issues = read_api(
         "issues/search",
         componentKeys="solarssk_ssf-transmitter",
@@ -47,9 +53,13 @@ def main():
         ps="100",
     )
     for issue in issues["issues"]:
-        print(json.dumps({key: issue.get(key) for key in ("component", "line", "rule", "severity", "type", "message")}))
-    print("Open SonarCloud issues:", issues.get("total", len(issues["issues"])))
+        logger.info(
+            "%s",
+            json.dumps({key: issue.get(key) for key in ("component", "line", "rule", "severity", "type", "message")}),
+        )
+    logger.info("Open SonarCloud issues: %s", issues.get("total", len(issues["issues"])))
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     main()

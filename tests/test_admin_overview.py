@@ -33,6 +33,7 @@ async def test_latest_attempts_do_not_overwrite_last_success(scim_settings_db):
             "VALUES ('private-id','private-body',?,?,?,?, 'private-error')",
             [(100, "blocked", 1, 200), (150, "pending", 1, 250), (200, "pending", 0, 0)],
         )
+        await db.execute("INSERT INTO apple_scim_credentials VALUES (1,'private-payload',0,1)")
         await db.executemany(
             "INSERT INTO operation_history (kind,finished_at,outcome) VALUES (?,?,?)",
             [
@@ -76,3 +77,59 @@ async def test_grant_presence_does_not_claim_a_successful_sync(scim_settings_db)
     assert "private" not in data.model_dump_json()
     assert data.last_complete_at is None
     assert not (await read_overview(scim_enabled=False)).apple_grant_stored
+
+
+async def test_reauthorization_does_not_inherit_the_last_success(scim_settings_db, monkeypatch):
+    from app import database
+    from app.history import SyncRun, _record_sync
+    from app.scim import token
+    from app.scim.apple import SyncResult
+
+    monkeypatch.setattr(token, "settings", database.settings)
+    await token.save_tokens("old-access", "old-refresh", 3600, authorization=True)
+    old = SyncRun()
+    await old.bind_authorization()
+    old.result = SyncResult()
+    await _record_sync("scheduled", old)
+    assert (await read_overview(scim_enabled=True)).last_sync.status == "ok"
+
+    await token.save_tokens("new-access", "new-refresh", 3600, authorization=True)
+    # The old run can finish writing its history after the replacement grant.
+    await _record_sync("manual", old)
+    pending = await read_overview(scim_enabled=True)
+    assert pending.apple_grant_stored
+    assert pending.last_sync is None and pending.last_complete_at is None
+    assert len(pending.syncs) == 2
+
+    current = SyncRun()
+    await current.bind_authorization()
+    current.result = SyncResult()
+    await token.save_tokens("refreshed", "new-refresh", 3600)
+    await _record_sync("authorization", current)
+    complete = await read_overview(scim_enabled=True)
+    assert complete.last_sync.status == "ok"
+    assert complete.last_complete_at is not None
+
+
+async def test_init_migrates_existing_history_without_dropping_records(scim_settings_db):
+    from app import database
+
+    async with aiosqlite.connect(scim_settings_db) as db:
+        await db.execute("ALTER TABLE operation_history DROP COLUMN authorization_id")
+        await db.execute("INSERT INTO operation_history (kind,finished_at,outcome) VALUES ('delivery',1,'delivered')")
+        await db.commit()
+    await database.init_db()
+    data = await read_overview(scim_enabled=False)
+    assert data.last_accepted_at == 1
+
+
+async def test_history_identity_lookup_failure_cannot_claim_current_grant(scim_settings_db, monkeypatch):
+    from app.history import SyncRun
+
+    def unavailable(*args, **kwargs):
+        raise aiosqlite.OperationalError("database unavailable")
+
+    monkeypatch.setattr(aiosqlite, "connect", unavailable)
+    run = SyncRun()
+    await run.bind_authorization()
+    assert run.authorization_id == ""

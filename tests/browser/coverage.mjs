@@ -35,6 +35,14 @@ function overview() {
     syncs:stored?[[now-50,completed]]:[]};
 }
 let serverError;
+let holdConnections = false, releaseConnections = null;
+const waitForHeldConnection = async () => {
+  for (let i=0;i<100;i++) {
+    if (releaseConnections) return;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  throw new Error("Missing delayed connections request");
+};
 const server = createServer(async (req,res)=>{
   try {
     const url = new URL(req.url,"http://127.0.0.1");
@@ -52,6 +60,11 @@ const server = createServer(async (req,res)=>{
     if(failure?.route===route && failure.method===req.method){
       const code=failure.status;failure=null;res.writeHead(code,{"Content-Type":"application/json"}).end("{}");return;
     }
+    if (route==="connections" && req.method==="GET" && holdConnections) {
+      holdConnections=false;
+      await new Promise(resolve=>{releaseConnections=resolve;});
+      releaseConnections=null;
+    }
     let body;
     if(req.method==="PATCH"){
       assert.equal(req.headers["x-csrf-token"],"fixture-csrf");
@@ -60,7 +73,7 @@ const server = createServer(async (req,res)=>{
       received.push({route,body});
       if(route==="receiver"){
         const s=data.receiver;
-        assert.equal(body.revision,s.revision);
+        if(body.revision!==s.revision){res.writeHead(409,{"Content-Type":"application/json"}).end("{}");return;}
         if(body.action==="delete"){Object.assign(s,{status:null,host:"",audience:"",pending:0})}
         if(["register","edit"].includes(body.action)){
           if(body.endpoint)s.host=new URL(body.endpoint).hostname;
@@ -187,6 +200,17 @@ try{
   failure={route:"receiver",method:"PATCH",status:502};
   await click("verify");await expectText("receiver-result","did not confirm");
   await edit("audience","discarded");await js("document.querySelector('#receiver-form [data-discard]').click()");assert.equal(await js(element("audience")+".value"),"apple");
+  holdConnections=true;
+  await click("refresh");await waitForHeldConnection();
+  await click("remove-stream");await wait(element("review")+".open");
+  const reviewedRevision=data.receiver.revision;
+  data.receiver.revision=String(Number(reviewedRevision)+1);
+  data.receiver.host="replacement.example.test";
+  releaseConnections();await wait("!"+element("refresh")+".disabled");
+  await confirm();await expectText("receiver-result","Configuration or queue changed");
+  assert.equal(received.at(-1).body.revision,reviewedRevision);
+  assert.equal(data.receiver.host,"replacement.example.test");
+  await click("refresh");await wait("!"+element("refresh")+".disabled");
   await tab("hook");await edit("intake",false);
   await submit("webhook-form");await confirm();await expectText("intake-state","Paused");
   assert(await js(element("test-hook")+".disabled"));
@@ -223,6 +247,13 @@ try{
   failure={route:"overview",method:"GET",status:503};
   await click("refresh");await expectText("notice","Could not load service data");
   await click("refresh");await wait(element("notice")+".hidden");
+  await tab("hook");
+  holdConnections=true;
+  await click("refresh");await waitForHeldConnection();
+  failure={route:"connections",method:"GET",status:401};
+  await click("listen");await expectText("title","Session ended");
+  releaseConnections();await wait("!"+element("refresh")+".disabled");
+  assert(await js(element("snapshot")+".hidden"));
   await collect();
   await navigate("viewer");
   await tab("directory");await expectText("connection-help","Only administrators");

@@ -118,7 +118,9 @@ Use [queue recovery](API.md#get-ssfdeliverystatus) for blocked events.
 **Webhook** controls the single Authentik endpoint. Pause returns HTTP 503.
 Changing authentication requires a new credential of at least 32 printable
 ASCII characters, distinct from the management token. Update Authentik at
-the same time. Credentials take effect immediately. **Run local check** uses a
+the same time. Credentials take effect immediately. Pausing or resuming with no new credential
+keeps its existing source: an environment-owned credential is not copied into
+SQLite, so later deployment rotations still apply. **Run local check** uses a
 synthetic event to exercise authentication and mapping without queueing a SET.
 The incoming request indicator resets on restart or after a webhook edit.
 A real notification can trigger normal delivery.
@@ -128,12 +130,15 @@ A real notification can trigger normal delivery.
 Open **OIDC** to change the client ID, secret and groups. You can also switch
 between Authentik application issuers on the original HTTPS origin. A new
 issuer or client ID requires a fresh secret. Complete **Test login and apply**
-in the same browser within five minutes. A failed trial leaves the previous
-configuration active. After success, sign in again.
+in the same browser within five minutes. A rejected trial leaves the previous configuration active. Once the authorized
+commit begins, the saved policy is applied even if the browser disconnects.
+After success, sign in again.
 
 Startup still requires valid deployment settings. Encrypted SQLite overrides
 take priority, including webhook changes when the console is disabled.
-Protect the database and preserve its encryption key. To recover, restart
+Unreadable overrides disable console sign-in or pause webhook intake respectively;
+delivery and directory workers continue. Protect the database and preserve its
+encryption key. To recover, restart
 with the relevant flag below and known-good deployment credentials.
 
 | Temporary flag | Effect at startup |
@@ -149,7 +154,9 @@ deployment configuration first and use the login recovery flag.
 
 The most recent attempt and the most recent receipt can differ. A receipt means
 the receiver returned an empty HTTP 202. It says nothing about device behavior.
-History spans stream changes and retains up to 500 records of each type.
+History spans stream changes and retains up to 500 records of each type. Directory
+status and last successful sync refer to the current Apple authorization; the
+run history also shows previous authorizations.
 An empty history can also mean older records have expired.
 
 ## Change directory sync settings

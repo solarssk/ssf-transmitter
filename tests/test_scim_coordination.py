@@ -299,7 +299,7 @@ async def test_busy_callback_keeps_state_for_retry_and_does_not_exchange_code(mo
             calls.append(data["grant_type"])
             return httpx.Response(200, json={"access_token": "authorized-token", "expires_in": 3600})
 
-    async def save(*args):
+    async def save(*args, **kwargs):
         calls.append("saved")
 
     async def token():
@@ -373,7 +373,7 @@ async def test_callback_and_refresh_exchange_tokens_serially(monkeypatch, first_
     async def load():
         return dict(stored)
 
-    async def save(access_token, refresh_token, expires_in):
+    async def save(access_token, refresh_token, expires_in, **kwargs):
         stored.update(
             access_token=access_token,
             refresh_token=refresh_token or stored["refresh_token"],

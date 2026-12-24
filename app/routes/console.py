@@ -15,7 +15,16 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from app import database
 from app.admin_integrations import Integrations, proposed_provider
 from app.admin_oidc import Client
-from app.admin_sessions import LOGIN_COOKIE, LoginTrial, Role, Session, Sessions, require_session, require_write
+from app.admin_sessions import (
+    LOGIN_COOKIE,
+    AdminWrite,
+    LoginTrial,
+    Role,
+    Session,
+    Sessions,
+    require_session,
+    require_write,
+)
 from app.events.mapper import map_authentik_event
 from app.models import SUPPORTED_EVENT_URIS, ConsoleCommand, LoginCommand, ReceiverCommand, WebhookCommand
 from app.rate_limit import limiter
@@ -134,7 +143,7 @@ async def _verify_receiver(state: Integrations, candidate: database.Stream) -> N
         raise HTTPException(502, "Verification failed")
 
 
-async def _receiver_edit(actor: Session, body: ReceiverCommand) -> database.ConsoleEdit:
+async def _receiver_edit(authority: AdminWrite, body: ReceiverCommand) -> database.ConsoleEdit:
     stream, pending, revision = await _current()
     if revision != body.revision:
         raise database.StreamChangedError
@@ -142,7 +151,7 @@ async def _receiver_edit(actor: Session, body: ReceiverCommand) -> database.Cons
     destructive = action in {"register", "edit", "delete"}
     if destructive and (pending != body.pending or ((pending or action == "delete") and not body.confirm)):
         raise database.StreamChangedError
-    return database.ConsoleEdit(stream, pending if destructive else None, actor.subject, action)
+    return database.ConsoleEdit(stream, pending if destructive else None, authority, action)
 
 
 async def _update_receiver(
@@ -160,8 +169,8 @@ async def _update_receiver(
     await database.update_stream(patch, expected_id=stream.stream_id, edit=edit)
 
 
-async def _apply_receiver(state: Integrations, actor: Session, body: ReceiverCommand) -> None:
-    edit = await _receiver_edit(actor, body)
+async def _apply_receiver(state: Integrations, authority: AdminWrite, body: ReceiverCommand) -> None:
+    edit = await _receiver_edit(authority, body)
     stream = edit.stream
     action = body.action
     if stream is None:
@@ -179,6 +188,7 @@ async def _apply_receiver(state: Integrations, actor: Session, body: ReceiverCom
     if action in {"verify", "resume"}:
         await _verify_receiver(state, stream)
         if action == "verify":
+            authority.check()
             return
     if action == "delete":
         await database.delete_stream_by_id(stream.stream_id, edit=edit)
@@ -205,7 +215,7 @@ async def _apply_receiver(state: Integrations, actor: Session, body: ReceiverCom
 async def receiver(request: Request) -> dict[str, bool]:
     actor, command = await _command(request, ReceiverCommand)
     try:
-        await _apply_receiver(request.app.state.integrations, actor, command)
+        await _apply_receiver(request.app.state.integrations, AdminWrite(request, actor), command)
     except database.StreamChangedError:
         raise HTTPException(409, "Stream or pending deliveries changed") from None
     except ValueError:
@@ -234,7 +244,7 @@ async def update_hook(request: Request) -> dict[str, bool]:
         hook = state.webhook.updated(command, state.cfg)
     except ValueError:
         raise HTTPException(422, "Invalid webhook credential") from None
-    await state.save("webhook", hook, command.revision, actor.subject)
+    await state.save("webhook", hook, command.revision, AdminWrite(request, actor))
     return {"ok": True}
 
 

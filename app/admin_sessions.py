@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+import aiosqlite
 from fastapi import HTTPException, Request
 from starlette.responses import Response
 
@@ -101,6 +104,7 @@ class Sessions:
 
     def __init__(self, grants: Grants):
         self.grants = grants
+        self.mutation_lock = asyncio.Lock()
         self._pending: dict[str, Login] = {}
         self._active: dict[str, Session] = {}
         self._order = 0
@@ -195,6 +199,40 @@ class Sessions:
         self._pending.pop(browser, None)
         _clear_cookie(response, SESSION_COOKIE)
         _clear_cookie(response, LOGIN_COOKIE)
+
+
+class AdminWrite:
+    """Serialize the commit point with logout, verified grants and policy replacement."""
+
+    def __init__(self, request: Request, actor: Session, *, deadline: float | None = None):
+        self.sessions: Sessions = request.app.state.admin_sessions
+        self.cookie = request.cookies.get(SESSION_COOKIE, "")
+        self.actor = actor
+        self.deadline = deadline
+
+    def check(self) -> None:
+        if self.sessions.lookup(self.cookie) is not self.actor:
+            raise HTTPException(401, "Console sign-in required")
+        if self.actor.role is not Role.ADMIN or (self.deadline is not None and self.deadline <= time.monotonic()):
+            raise HTTPException(403, "Administrator authorization expired")
+
+    async def commit(self, db: aiosqlite.Connection, publish: Callable[[], None] | None = None) -> None:
+        async with self.sessions.mutation_lock:
+            self.check()
+            # SQLite executes commit in a worker thread. Once submitted, finish it
+            # and publish the live policy even if the HTTP task is cancelled.
+            task = asyncio.create_task(db.commit())
+            cancelled = False
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    cancelled = True
+            task.result()
+            if publish is not None:
+                publish()
+            if cancelled:
+                raise asyncio.CancelledError
 
 
 def require_session(request: Request) -> Session:

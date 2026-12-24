@@ -57,6 +57,21 @@ class SyncOutcome(BaseModel):
 class SyncRun:
     stage: Stage = "apple_token"
     result: SyncResult | None = None
+    authorization_id: str | None = None
+
+    async def bind_authorization(self) -> None:
+        """Read the grant identity while the full SCIM operation is locked."""
+        try:
+            async with aiosqlite.connect(database.settings.database_path) as db:
+                rows = list(
+                    await db.execute_fetchall("SELECT value FROM runtime_settings WHERE key = 'apple.authorization'")
+                )
+            if rows:
+                self.authorization_id = rows[0][0]
+        except aiosqlite.Error:
+            # Unknown identity must never match either a legacy grant or a saved ID.
+            self.authorization_id = ""
+            logger.warning("Could not identify Apple authorization for sync history")
 
     def outcome(self, trigger: Trigger) -> SyncOutcome:
         result = self.result
@@ -84,12 +99,12 @@ class SyncRun:
         )
 
 
-async def _append(kind: Literal["delivery", "sync"], outcome: str) -> None:
+async def _append(kind: Literal["delivery", "sync"], outcome: str, authorization_id: str | None = None) -> None:
     finished_at = int(time.time())
     async with aiosqlite.connect(database.settings.database_path, timeout=1) as db:
         await db.execute(
-            "INSERT INTO operation_history (kind, finished_at, outcome) VALUES (?, ?, ?)",
-            (kind, finished_at, outcome),
+            "INSERT INTO operation_history (kind, finished_at, outcome, authorization_id) VALUES (?, ?, ?, ?)",
+            (kind, finished_at, outcome, authorization_id),
         )
         await db.execute(
             """DELETE FROM operation_history WHERE kind = ? AND id <= (
@@ -110,7 +125,7 @@ async def record_delivery(outcome: Delivery) -> None:
 
 async def _record_sync(trigger: Trigger, run: SyncRun) -> None:
     try:
-        await _append("sync", run.outcome(trigger).model_dump_json())
+        await _append("sync", run.outcome(trigger).model_dump_json(), run.authorization_id)
     except Exception:
         logger.warning("Could not save SCIM sync history")
 

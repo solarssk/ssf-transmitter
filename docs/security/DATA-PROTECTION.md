@@ -60,7 +60,8 @@ determination belongs to the operator, not this document.
 
 ## Retention
 
-The console keeps OIDC sessions in worker memory for up to 30 minutes.
+OIDC sessions expire after 30 minutes. Expired records are removed on lookup
+or session establishment and may remain in an idle worker until cleanup or restart.
 The last webhook arrival time and request counter stay in worker memory.
 SQLite stores webhook and OIDC overrides encrypted with the receiver-token
 key until replaced. They persist after disabling the console. SQLite
