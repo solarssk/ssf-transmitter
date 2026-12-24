@@ -18,6 +18,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 import app.config as config
+from app.admin_integrations import Integrations
 from app.admin_oidc import Provider
 from app.admin_sessions import Sessions
 from app.config import configure_logging, settings
@@ -63,8 +64,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         content_type = response.headers.get("content-type", "")
         docs_html_paths = {"/docs", "/redoc", "/docs/oauth2-redirect"}
         if "text/html" in content_type and request.url.path not in docs_html_paths:
-            response.headers["Content-Security-Policy"] = (
-                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+            response.headers.setdefault(
+                "Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
             )
         return response
 
@@ -79,6 +80,7 @@ async def _run_scheduled_apple_scim_sync() -> None:
     logger.info("Apple SCIM: starting scheduled sync")
     try:
         async with track_sync("scheduled") as run, directory_sync(wait=True):
+            await run.bind_authorization()
             token = await get_valid_access_token()
             if not token:
                 logger.warning("Apple SCIM: skipping sync — no valid token; visit /apple-scim/authorize")
@@ -122,7 +124,15 @@ async def lifespan(app: FastAPI):
     """Run startup preflight, initialize keys/DB, and manage background tasks."""
     run_preflight_checks()  # logs ✅/⚠️/❌ for each check; exits with 0 if any ❌
     ensure_keys()
-    await init_db()
+    overrides = await init_db()
+    integrations: Integrations = app.state.integrations
+    integrations.restore(
+        overrides or {},
+        deployment_login=os.getenv("SSF_ADMIN_USE_ENV", "").lower() == "true",
+        deployment_webhook=os.getenv("SSF_WEBHOOK_USE_ENV", "").lower() == "true",
+    )
+    if integrations.provider:
+        app.state.admin_sessions.grants = integrations.provider.grants
     quarantine_undecryptable_receiver_tokens()
 
     set_delivery_stop = asyncio.Event()
@@ -198,11 +208,12 @@ def create_app() -> FastAPI:
     application.include_router(webhook.router)
     application.include_router(apple_scim.router)
     provider = Provider.from_env(cfg)
+    application.state.integrations = Integrations(provider, cfg)
     application.state.admin_sessions = None
     if provider is not None:
         sessions = Sessions(provider.grants)
         application.state.admin_sessions = sessions
-        application.include_router(admin.console_router(provider, sessions, cfg))
+        application.include_router(admin.console_router(sessions, cfg))
     root.register_exception_handlers(application)
     return application
 

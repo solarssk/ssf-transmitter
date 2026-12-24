@@ -15,10 +15,12 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 
 import aiosqlite
 import httpx
 
+from app.admin_sessions import AdminWrite
 from app.alerts import send_alert
 from app.config import settings
 from app.crypto import EncryptedDataError, decrypt_sensitive_data
@@ -31,14 +33,29 @@ logger = logging.getLogger(__name__)
 APPLE_TOKEN_URL = settings.apple_scim_token_url
 
 
-async def save_tokens(access_token: str, refresh_token: str | None, expires_in: int) -> None:
+async def save_tokens(
+    access_token: str,
+    refresh_token: str | None,
+    expires_in: int,
+    *,
+    authorization: bool = False,
+    authority: AdminWrite | None = None,
+) -> None:
     """Persist tokens to the database (upsert — there is always at most one row)."""
     now = int(time.time())
     safety_margin = min(60, max(expires_in // 2, 0))
     expires_at = now + expires_in - safety_margin
     async with aiosqlite.connect(settings.database_path) as db:
         await write_apple_credentials(db, access_token, refresh_token, expires_at, now)
-        await db.commit()
+        if authorization:
+            await db.execute(
+                "INSERT OR REPLACE INTO runtime_settings (key, value, updated_at) VALUES ('apple.authorization', ?, ?)",
+                (uuid.uuid4().hex, now),
+            )
+        if authority is not None:
+            await authority.commit(db)
+        else:
+            await db.commit()
     logger.info("Apple SCIM tokens saved expires_at=%s", expires_at)
 
 

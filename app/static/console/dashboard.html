@@ -1,0 +1,137 @@
+$icons
+<a class="skip" href="#workspace">Skip to content</a>
+<header>
+  <div class="wrap bar">
+    $brand
+    <span class="role">$role</span>
+    <button id="theme" class="icon" aria-label="Dark mode" title="Dark mode" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14A9 9 0 0 1 10 4 8.5 8.5 0 1 0 20 14Z"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg>
+    </button>
+    <form id="logout" method="post" action="$root/logout">$csrf<button class="quiet">Sign out</button></form>
+  </div>
+  <div class="wrap tabs" role="tablist" aria-label="Console">
+    <button role="tab" id="tab-overview" aria-controls="overview" aria-selected="true"><svg aria-hidden="true"><use href="#i-layout-dashboard"/></svg>Overview</button>
+    <button role="tab" id="tab-stream" aria-controls="stream" aria-selected="false" tabindex="-1" data-manage hidden><svg aria-hidden="true"><use href="#i-route"/></svg>SSF stream</button>
+    <button role="tab" id="tab-hook" aria-controls="hook" aria-selected="false" tabindex="-1" data-manage hidden><svg aria-hidden="true"><use href="#i-webhook"/></svg>Webhook</button>
+    <button role="tab" id="tab-deliveries" aria-controls="deliveries" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-send"/></svg>Deliveries</button>
+    <button role="tab" id="tab-directory" aria-controls="directory" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#i-users"/></svg>Directory sync</button>
+    <button role="tab" id="tab-access" aria-controls="access" aria-selected="false" tabindex="-1" data-manage hidden><svg aria-hidden="true"><use href="#i-shield-lock"/></svg>OIDC</button>
+  </div>
+</header>
+<main id="workspace" class="wrap" tabindex="-1" data-connections="$root/connections" data-receiver="$root/receiver" data-webhook="$root/webhook" data-probe="$root/webhook-test" data-oidc="$root/oidc" data-overview="$root/overview" data-settings="$root/settings" data-admin="$admin">
+  <div class="heading">
+    <div><h1 id="title">Overview</h1><p id="subtitle">Monitor service health and recent activity.</p></div><div class="heading-actions">
+    <button id="setup" hidden><svg aria-hidden="true"><use href="#i-list-check"/></svg><span id="setup-label">Setup guide</span></button>
+    <output id="freshness">Loading…</output>
+    <button id="refresh" class="icon" aria-label="Refresh status" title="Refresh status">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg>
+    </button>
+    </div>
+  </div>
+  <noscript>Enable JavaScript to use the console.</noscript>
+  <p id="notice" role="alert" hidden></p>
+  <a id="login" class="button primary" href="$root/login" hidden>Sign in again</a>
+  <div id="snapshot" hidden>
+    $controls
+    <section role="tabpanel" id="overview" aria-labelledby="tab-overview" tabindex="0">
+      <div class="card"><div class="card-header"><svg aria-hidden="true"><use href="#i-layout-dashboard"/></svg><h2>Service status</h2></div><div class="card-body rows">
+        <div class="status-row"><div><h3>Event stream</h3><p id="stream-help"></p></div>
+          <span id="state"></span><a class="button secondary" id="open-stream" href="#stream" hidden>Manage stream</a><a class="button secondary" id="discovery" href="$discovery" target="_blank" rel="noopener">Discovery</a></div>
+        <div class="status-row" id="hook-overview" hidden><div><h3>Authentik webhook</h3><p id="hook-help"></p></div>
+          <span id="hook-state"></span><a class="button secondary" href="#hook">Manage webhook</a></div>
+        <div class="status-row"><div><h3>Delivery queue</h3><p id="queue-help"></p></div>
+          <span id="queue-state"></span><a class="button secondary" href="#deliveries">View deliveries</a></div>
+        <div class="status-row"><div><h3>Apple Business Manager</h3><p id="sync-help"></p></div>
+          <span id="sync"></span><a class="button secondary" href="#directory" id="open-directory">Directory sync</a></div>
+        </div><div class="card-footer issuer"><span>SSF issuer</span><code id="issuer">$issuer</code></div>
+      </div>
+      <div class="card"><div class="card-header"><svg aria-hidden="true"><use href="#i-list-check"/></svg><h2>Recent activity</h2></div><div class="card-body rows"><ul id="activity"></ul></div></div>
+    </section>
+    <section role="tabpanel" id="deliveries" aria-labelledby="tab-deliveries" tabindex="0" hidden>
+      <div class="card"><div class="card-header"><svg aria-hidden="true"><use href="#i-send"/></svg><h2>Delivery queue</h2></div><div class="card-body">
+        <dl class="metrics">
+          <div><dt>Pending</dt><dd id="pending"></dd></div>
+          <div><dt>Blocked</dt><dd id="blocked"></dd></div>
+          <div><dt>Oldest pending</dt><dd id="oldest"></dd></div>
+          <div><dt>Next retry</dt><dd id="retry"></dd></div>
+        </dl>
+        </div><div class="card-footer" id="capacity"></div>
+      </div>
+      <div class="card"><div class="card-header"><svg aria-hidden="true"><use href="#i-list-check"/></svg><h2>Delivery history</h2></div><div class="card-body rows">
+        <p id="accepted"></p>
+        <ul id="attempts"></ul>
+        <details><summary>How to check delivery</summary>
+          <p>Only an empty HTTP 202 confirms receipt. Check the receiver and proxy if events are pending.
+          For blocked events, fix the receiver or restore the encryption key before retrying through the management API.</p>
+        </details>
+      </div></div>
+    </section>
+    <section role="tabpanel" id="directory" aria-labelledby="tab-directory" tabindex="0" hidden>
+      <div class="columns">
+        <div class="card connection">
+          <div class="card-header"><svg aria-hidden="true"><use href="#i-plug"/></svg><h2>Apple Business Manager</h2></div>
+          <div class="card-body stack">
+            <span id="grant"></span>
+            <p id="connection-help"></p>
+            <dl class="times">
+              <div><dt>Current grant: last sync</dt><dd id="ran"></dd></div>
+              <div><dt>Current grant: last complete</dt><dd id="complete"></dd></div>
+              <div><dt>Next sync</dt><dd id="next"></dd></div>
+            </dl>
+          </div>
+          <div class="card-footer actions" id="apple-actions">$connect</div>
+        </div>
+        <div class="card settings" id="settings-panel" hidden>
+          <div class="card-header"><svg aria-hidden="true"><use href="#i-users"/></svg><h2>Sync settings</h2></div>
+          <div id="settings-error" role="alert" hidden><p id="settings-message"></p><button id="reload">Reload settings</button></div>
+          <form id="editor" hidden>
+            <fieldset id="fields" class="card-body">
+              <div class="field">
+                <label for="scope">Users to sync<small id="source-group_id"></small></label>
+                <div>
+                  <select id="scope"><option value="all">All internal users</option><option value="group">One Authentik group</option></select>
+                  <div id="group" hidden><label for="group_id">Group UUID</label>
+                    <input type="text" id="group_id" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" maxlength="36" autocomplete="off" spellcheck="false"
+                      pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"></div>
+                </div>
+              </div>
+              <div class="field">
+                <label for="sync_interval">Sync every<small id="source-sync_interval"></small></label>
+                <div class="interval"><input id="sync_interval" type="number" min="1" step="1" required>
+                  <select id="unit" aria-label="Interval unit"><option value="3600">Hours</option><option value="60">Minutes</option><option value="1">Seconds</option></select></div>
+              </div>
+              <div class="field">
+                <label for="update_mode">Account updates<small id="source-update_mode"></small></label>
+                <div><select id="update_mode" aria-describedby="mode-hint">
+                  <option value="patch_all">Changed fields only</option><option value="replace_all">Replace profile</option>
+                  <option value="external_id_only">External ID only</option><option value="emails_only">Email only</option>
+                  <option value="username_only">Username only</option>
+                </select><p id="mode-hint"></p></div>
+              </div>
+              <div class="field">
+                <label for="allow_username_recovery">Account recovery<small id="source-allow_username_recovery"></small></label>
+                <div><label class="check"><input class="switch" id="allow_username_recovery" type="checkbox" aria-describedby="recovery-hint">Link by username</label>
+                <p id="recovery-hint">Use only after verifying ownership of Apple accounts without an external ID.</p></div>
+              </div>
+            </fieldset>
+            <div class="card-footer actions"><output id="save-status"></output>
+              <button id="discard" type="button" class="quiet">Discard</button>
+              <button id="save" class="primary" type="submit">Save changes</button>
+            </div>
+          </form>
+        </div>
+        <div class="card runs"><div class="card-header"><svg aria-hidden="true"><use href="#i-list-check"/></svg><h2>Sync history</h2></div><div class="card-body rows"><ul id="runs"></ul></div></div>
+      </div>
+    </section>
+    <div id="guide-nav" hidden>
+      <button id="previous">Back</button><p id="step-help"></p><button id="continue" class="primary">Continue</button>
+    </div>
+  </div>
+</main>
+<dialog id="review" aria-labelledby="review-title">
+  <h2 id="review-title">Review changes</h2>
+  <ul id="changes"></ul>
+  <p id="consequence"></p>
+  <div class="actions"><button id="cancel" autofocus>Cancel</button><button id="confirm" class="primary"></button></div>
+</dialog>

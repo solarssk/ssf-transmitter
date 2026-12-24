@@ -6,9 +6,11 @@ import hashlib
 import hmac
 import json
 import logging
+import time
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app.admin_integrations import Webhook
 from app.config import settings
 from app.database import OutboxFullError, StreamChangedError, list_streams
 from app.events.mapper import extract_action, extract_email, map_authentik_event
@@ -23,32 +25,31 @@ router = APIRouter()
 _MAX_BODY_BYTES = 64 * 1024  # 64 KiB
 
 
-def _verify_bearer_token(authorization: str | None) -> bool:
+def _verify_bearer_token(authorization: str | None, expected: str) -> bool:
     """Return True iff *authorization* is a valid ``Bearer <SSF_WEBHOOK_TOKEN>`` header."""
     if not authorization:
         return False
     scheme, _, token = authorization.partition(" ")
     if scheme.lower() != "bearer" or not token:
         return False
-    expected = settings.ssf_webhook_token
     if not expected:
         return False
     return hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
 
 
-def _verify_hmac_signature(raw_body: bytes, signature: str | None) -> bool:
+def _verify_hmac_signature(raw_body: bytes, signature: str | None, secret: str) -> bool:
     """Return True iff *signature* is a valid HMAC-SHA256 of *raw_body*."""
     if not signature:
         return False
     if not signature.startswith("sha256="):
         return False
     expected = hmac.new(
-        settings.ssf_webhook_secret.encode("utf-8"),
+        secret.encode("utf-8"),
         raw_body,
         hashlib.sha256,
     ).hexdigest()
     provided = signature.removeprefix("sha256=")
-    return hmac.compare_digest(expected, provided)
+    return hmac.compare_digest(expected.encode(), provided.encode())
 
 
 def _pii_key() -> str:
@@ -93,18 +94,22 @@ async def _read_body_within_limit(request: Request) -> bytes:
 
 def _authenticate_webhook(request: Request, raw_body: bytes) -> None:
     """Verify the webhook request against the configured SSF_WEBHOOK_AUTH_MODE."""
-    mode = settings.ssf_webhook_auth_mode
+    state = request.app.state.integrations
+    hook = state.webhook if state.overridden else Webhook.initial(settings)
+    if not hook.enabled:
+        raise HTTPException(503, "Webhook intake paused")
+    mode = hook.mode
 
     if mode == "bearer":
         authorization = request.headers.get("Authorization")
-        if not _verify_bearer_token(authorization):
+        if not _verify_bearer_token(authorization, hook.credential):
             logger.warning("Rejected Authentik webhook: invalid or missing bearer token")
             raise HTTPException(status_code=401, detail="Unauthorized")
         return
 
     if mode == "hmac":
         signature = request.headers.get("X-Authentik-Signature")
-        if not _verify_hmac_signature(raw_body, signature):
+        if not _verify_hmac_signature(raw_body, signature, hook.credential):
             logger.warning("Rejected Authentik webhook: invalid or missing HMAC signature")
             raise HTTPException(status_code=401, detail="Unauthorized")
         return
@@ -156,6 +161,8 @@ async def authentik_webhook(request: Request) -> dict:
     raw_body = await _read_body_within_limit(request)
     _authenticate_webhook(request, raw_body)
     payload = _parse_webhook_json(raw_body)
+    request.app.state.integrations.last_received = int(time.time())
+    request.app.state.integrations.sequence += 1
 
     action = extract_action(payload)
     email = extract_email(payload)

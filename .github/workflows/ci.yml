@@ -125,6 +125,14 @@ jobs:
       # silently overrides this scan. Runs after Test above so coverage.xml
       # and junit.xml (sonar-project.properties' report paths) both exist.
       # Skipped on fork PRs, which can't read SONAR_TOKEN.
+      - name: Test console JavaScript in Chromium
+        env:
+          PYTHONPATH: .
+        run: |
+          mkdir -p /tmp/console-js
+          python tests/browser/render.py /tmp/console-js/screens.json
+          node tests/browser/coverage.mjs /tmp/console-js/screens.json coverage-console.lcov
+
       - name: SonarCloud scan
         if: ${{ env.SONAR_TOKEN != '' }}
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16  # v8.5.1

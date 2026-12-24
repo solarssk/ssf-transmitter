@@ -38,7 +38,19 @@ This document covers the threat model, trust boundaries, and security properties
 and its callback establish a server-side session only after provider and group
 validation. Session cookies grant no machine permissions. Writes require CSRF
 validation. Only an administrator can initiate the Apple handoff, and the callback
-checks the originating session. Limit reverse proxy access and redact query strings.
+checks the originating session again before committing the grant. Configuration
+writes validate the initiating administrator at the commit boundary, serialized
+with session revocation. Only administrators can read or change the four
+directory options through `/admin/settings`. Writes require the current revision
+and explicit confirmation of any group scope change. Environment overrides stay
+locked for directory sync. Administrators can also manage the active stream,
+rotate or pause webhook intake and change login settings. Treat this role
+as trusted to redirect security events. Restrict destinations with
+`SSF_ALLOWED_RECEIVER_HOSTS`. Replacing a destination requires a fresh
+credential. OIDC changes require a successful administrator callback in
+the initiating session on the deployment's trusted origin.
+The audit log records changed field names or actions and a pseudonymous actor.
+Limit reverse proxy access and redact query strings.
 
 ### Public endpoints (no authentication required)
 
@@ -73,8 +85,9 @@ checks the originating session. Limit reverse proxy access and redact query stri
 | Queued signed SETs (including subject email) | SQLite (`/app/data/ssf.db`) until delivered or discarded | Encrypted at rest with the same Fernet key; status endpoint exposes counts only |
 | Apple SCIM OAuth access and refresh tokens | SQLite | Single Fernet-encrypted grant using the receiver encryption key source |
 | Management token | Environment variable only | Never written to disk or logged |
-| Webhook bearer token (`SSF_WEBHOOK_TOKEN`) | Environment variable only | Never written to disk or logged |
-| Webhook HMAC secret (`SSF_WEBHOOK_SECRET`) | Environment variable only | Never written to disk or logged (legacy mode only) |
+| Webhook bearer token (`SSF_WEBHOOK_TOKEN`) | Deployment environment or encrypted console override in SQLite | Never logged or returned to the browser |
+| Webhook HMAC secret (`SSF_WEBHOOK_SECRET`) | Deployment environment or encrypted console override in SQLite | Never logged or returned to the browser (legacy mode only) |
+| Console OIDC client secret | Deployment environment or encrypted console override in SQLite | Never logged or returned to the browser |
 | User email addresses | Logs (pseudonymous by default) | Replaced by `[pii:<sha256[:8]>]` when `SSF_LOG_PII=false` |
 | PII pseudonymisation key (`SSF_PII_PEPPER`) | Environment variable only | Never written to disk or logged; falls back to `SSF_MANAGEMENT_TOKEN` if unset (startup warning issued) |
 

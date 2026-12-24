@@ -1,21 +1,29 @@
-"""Browser authentication only. Machine endpoints keep their own bearer dependency."""
+"""Browser console. Machine endpoints keep their own bearer dependency."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from html import escape
+import time
 
+import aiosqlite
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 
+from app import runtime_settings
 from app.admin_oidc import Client, Provider
-from app.admin_sessions import LOGIN_COOKIE, SESSION_COOKIE, Role, Sessions, require_session, require_write
+from app.admin_overview import Overview, read_overview
+from app.admin_sessions import LOGIN_COOKIE, SESSION_COOKIE, AdminWrite, Role, Sessions, require_session, require_write
+from app.admin_ui import dashboard, sign_in
 from app.config import Settings
+from app.models import ConsoleSettingsPatch
 from app.rate_limit import limiter
 from app.routes.apple_scim import apple_authorization_url
+from app.routes.console import connections_router
+from app.routes.root import wants_html
 
 logger = logging.getLogger(__name__)
+_ADMIN_PREFIX = "/admin"
 
 
 def _one(request: Request, name: str) -> str:
@@ -24,12 +32,18 @@ def _one(request: Request, name: str) -> str:
 
 
 async def _finish_login(request: Request, provider: Provider, sessions: Sessions, landing: str) -> Response:
-    pending = sessions.consume(
-        request.cookies.get(LOGIN_COOKIE, ""), _one(request, "state"), request.cookies.get(SESSION_COOKIE, "")
-    )
+    async with sessions.mutation_lock:
+        pending = sessions.consume(
+            request.cookies.get(LOGIN_COOKIE, ""), _one(request, "state"), request.cookies.get(SESSION_COOKIE, "")
+        )
     code = _one(request, "code")
     if pending is None or not code or "error" in request.query_params:
         raise HTTPException(400, "Invalid or expired sign-in")
+    trial = pending.trial
+    if trial:
+        if require_session(request) is not trial.operator:
+            raise HTTPException(403, "Start again in the original browser")
+        provider = trial.provider
     if "iss" in request.query_params and _one(request, "iss") != provider.issuer:
         raise HTTPException(400, "Unexpected provider")
     try:
@@ -40,8 +54,21 @@ async def _finish_login(request: Request, provider: Provider, sessions: Sessions
         logger.warning("Console identity validation failed")
         raise HTTPException(401, "Sign-in failed") from None
     response = RedirectResponse(landing, status_code=303)
+    if trial:
+        if (
+            require_session(request) is not trial.operator
+            or pending.expires <= time.monotonic()
+            or provider.grants.role(groups) is not Role.ADMIN
+            or not subject.strip()
+        ):
+            raise HTTPException(403, "The proposed settings did not grant administrator access")
+        authority = AdminWrite(request, trial.operator, deadline=pending.expires)
+        await request.app.state.integrations.save("oidc", provider, trial.revision, authority)
+        sessions.logout(response, request.cookies[SESSION_COOKIE], "")
+        return response
     try:
-        session = sessions.establish(response, subject=subject, groups=groups, issued_at=issued_at, login=pending)
+        async with sessions.mutation_lock:
+            session = sessions.establish(response, subject=subject, groups=groups, issued_at=issued_at, login=pending)
     except OverflowError:
         raise HTTPException(503, "Session capacity reached") from None
     if session is None:
@@ -49,73 +76,196 @@ async def _finish_login(request: Request, provider: Provider, sessions: Sessions
     return response
 
 
-def console_router(provider: Provider, sessions: Sessions, cfg: Settings) -> APIRouter:
-    landing = cfg.public_url("/admin")
-    router = APIRouter(prefix="/admin", include_in_schema=False)
+def _login_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> None:
+    landing = cfg.public_url(_ADMIN_PREFIX)
 
     @router.get("")
     @limiter.limit("60/minute")
     async def console(request: Request) -> Response:
         session = sessions.lookup(request.cookies.get(SESSION_COOKIE, ""))
         if session is None:
+            if wants_html(request):
+                return sign_in(cfg)
             return RedirectResponse(landing + "/login", status_code=303)
-        root = escape(landing)
-        hidden = f'<input type="hidden" name="csrf" value="{escape(session.csrf)}">'
-        connect = ""
-        if session.role is Role.ADMIN and cfg.apple_scim_enabled:
-            connect = (
-                f'<form method="post" action="{root}/apple-scim/authorize">{hidden}'
-                '<button type="submit">Authorize Apple SCIM</button></form>'
-            )
-        return HTMLResponse(
-            '<!doctype html><html lang="en"><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            "<title>SSF Transmitter</title><style>body{font:1rem system-ui;max-width:38rem;"
-            "margin:10vh auto;padding:1rem;color-scheme:light dark}button{font:inherit;"
-            "padding:.6rem 1rem;margin-bottom:1rem;cursor:pointer}</style>"
-            f"<main><h1>SSF Transmitter</h1><p>Signed in as {session.role.value}</p>{connect}"
-            f'<form method="post" action="{root}/logout">{hidden}'
-            '<button type="submit">Sign out</button></form></main></html>'
-        )
+        return dashboard(cfg, session)
 
-    @router.get("/login")
+    @router.get(
+        "/login",
+        responses={
+            429: {"description": "Rate limit exceeded"},
+            502: {"description": "Identity provider unavailable"},
+        },
+    )
     @limiter.limit("10/minute")
     async def login(request: Request) -> Response:
         response = Response(status_code=303)
         pending = sessions.begin(response, request.cookies.get(LOGIN_COOKIE, ""))
         try:
             async with asyncio.timeout(12):
-                client = await Client.discover(provider)
+                client = await Client.discover(request.app.state.integrations.provider)
                 response.headers["Location"] = await client.authorize(pending)
         except Exception:
             sessions.abandon(pending)
             logger.warning("Console provider discovery failed")
+            if wants_html(request):
+                return sign_in(cfg, 502)
             raise HTTPException(502, "Sign-in unavailable") from None
         return response
 
-    @router.get("/oidc/callback")
+    @router.get(
+        "/oidc/callback",
+        responses={
+            400: {"description": "Invalid or expired sign-in"},
+            401: {"description": "Console sign-in required or failed"},
+            403: {"description": "Access or CSRF validation denied"},
+            409: {"description": "Configuration changed"},
+            429: {"description": "Rate limit exceeded"},
+            503: {"description": "Service or configuration unavailable"},
+        },
+    )
     @limiter.limit("20/minute")
     async def callback(request: Request) -> Response:
-        return await _finish_login(request, provider, sessions, landing)
+        try:
+            return await _finish_login(request, request.app.state.integrations.provider, sessions, landing)
+        except HTTPException as exc:
+            if wants_html(request):
+                return sign_in(cfg, exc.status_code)
+            raise
 
-    @router.get("/session")
+
+def _read_routes(router: APIRouter, cfg: Settings) -> None:
+    @router.get(
+        "/session",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            429: {"description": "Rate limit exceeded"},
+        },
+    )
     @limiter.limit("60/minute")
     async def session_info(request: Request) -> dict[str, str]:
         session = require_session(request)
         return {"role": session.role.value, "csrf": session.csrf}
 
-    @router.post("/logout")
+    @router.get(
+        "/overview",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            429: {"description": "Rate limit exceeded"},
+            503: {"description": "Service or configuration unavailable"},
+        },
+    )
+    @limiter.limit("30/minute")
+    async def overview(request: Request) -> Overview:
+        require_session(request)
+        try:
+            return await read_overview(scim_enabled=cfg.apple_scim_enabled)
+        except aiosqlite.Error, ValueError, TypeError:
+            logger.warning("Console overview unavailable")
+            raise HTTPException(503, "Unable to load current service data") from None
+
+    @router.get(
+        "/settings",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            403: {"description": "Access or CSRF validation denied"},
+            429: {"description": "Rate limit exceeded"},
+            503: {"description": "Service or configuration unavailable"},
+        },
+    )
+    @limiter.limit("30/minute")
+    async def console_settings(request: Request) -> runtime_settings.Snapshot:
+        if require_session(request).role is not Role.ADMIN:
+            raise HTTPException(403, "Administrator access required")
+        try:
+            return await runtime_settings.read_settings()
+        except runtime_settings.InvalidStoredSettings:
+            raise HTTPException(503, "Settings unavailable") from None
+
+
+def _settings_route(router: APIRouter) -> None:
+    @router.patch(
+        "/settings",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            403: {"description": "Access or CSRF validation denied"},
+            409: {"description": "Configuration changed"},
+            413: {"description": "Request too large"},
+            415: {"description": "Expected JSON"},
+            422: {"description": "Invalid sync settings"},
+            429: {"description": "Rate limit exceeded"},
+            503: {"description": "Service or configuration unavailable"},
+        },
+    )
+    @limiter.limit("10/minute")
+    async def update_settings(request: Request) -> runtime_settings.Snapshot:
+        if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+            raise HTTPException(415, "Expected JSON")
+        body = bytearray()
+        async for part in request.stream():
+            if len(body) + len(part) > 4096:
+                raise HTTPException(413, "Settings request too large")
+            body.extend(part)
+        session = await require_write(request)
+        try:
+            patch = ConsoleSettingsPatch.model_validate_json(body)
+            return await runtime_settings.save_settings(
+                patch.model_dump(exclude_unset=True, exclude={"revision", "confirm_scope"}),
+                expected_revision=patch.revision,
+                actor=session.subject,
+                confirm_scope=patch.confirm_scope,
+                authority=AdminWrite(request, session),
+            )
+        except runtime_settings.StaleRevision:
+            raise HTTPException(409, "Settings have changed") from None
+        except PermissionError:
+            raise HTTPException(403, "Setting locked or scope confirmation required") from None
+        except ValueError:
+            raise HTTPException(422, "Invalid sync settings") from None
+        except runtime_settings.InvalidStoredSettings, aiosqlite.Error, OSError:
+            raise HTTPException(503, "Settings unavailable") from None
+
+
+def _session_routes(router: APIRouter, sessions: Sessions, cfg: Settings) -> None:
+    landing = cfg.public_url(_ADMIN_PREFIX)
+
+    @router.post(
+        "/logout",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            403: {"description": "Access or CSRF validation denied"},
+            413: {"description": "Request too large"},
+            429: {"description": "Rate limit exceeded"},
+        },
+    )
     @limiter.limit("20/minute")
     async def logout(request: Request) -> Response:
         await require_write(request, admin=False)
-        response = RedirectResponse(cfg.public_url("/"), status_code=303)
-        sessions.logout(response, request.cookies[SESSION_COOKIE], request.cookies.get(LOGIN_COOKIE, ""))
+        response = RedirectResponse(landing if wants_html(request) else cfg.public_url("/"), status_code=303)
+        async with sessions.mutation_lock:
+            sessions.logout(response, request.cookies[SESSION_COOKIE], request.cookies.get(LOGIN_COOKIE, ""))
         return response
 
-    @router.post("/apple-scim/authorize")
+    @router.post(
+        "/apple-scim/authorize",
+        responses={
+            401: {"description": "Console sign-in required or failed"},
+            403: {"description": "Access or CSRF validation denied"},
+            413: {"description": "Request too large"},
+            429: {"description": "Rate limit exceeded"},
+            503: {"description": "Service or configuration unavailable"},
+        },
+    )
     @limiter.limit("5/minute")
     async def connect_apple(request: Request) -> Response:
         session = await require_write(request)
         return RedirectResponse(apple_authorization_url(session.apple_binding), status_code=303)
 
+
+def console_router(sessions: Sessions, cfg: Settings) -> APIRouter:
+    router = APIRouter(prefix=_ADMIN_PREFIX, include_in_schema=False)
+    router.include_router(connections_router)
+    _login_routes(router, sessions, cfg)
+    _read_routes(router, cfg)
+    _settings_route(router)
+    _session_routes(router, sessions, cfg)
     return router

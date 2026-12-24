@@ -1,0 +1,80 @@
+/* Adapted Tabler steps and cards
+The MIT License (MIT)
+
+Copyright (c) 2018-2026 The Tabler Authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+Tabler Icons
+MIT License
+
+Copyright (c) 2020-2026 Paweł Kuna
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
+.sprite { position:absolute; width:0; height:0; overflow:hidden }
+#guide { margin-bottom:var(--gap); padding:16px var(--gutter); background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow) }
+.steps { display:flex; list-style:none; padding:0; margin:0; counter-reset:step }
+.step-item { flex:1 1 0; position:relative; font-size:12px; text-align:center; font-weight:500; color:var(--muted) }
+.step-item::before { display:grid; place-items:center; content:counter(step); counter-increment:step; margin:0 auto 8px; width:28px; height:28px; border-radius:50%; color:var(--muted); background:var(--panel); border:2px solid var(--edge); font-weight:600 }
+.step-item:not(:last-child)::after { content:""; position:absolute; top:13px; left:calc(50% + 18px); width:calc(100% - 36px); height:2px; background:var(--edge) }
+.step-item.active { color:var(--accent); font-weight:600 }
+.step-item.active::before { color:white; background:var(--button); border-color:var(--button) }
+.step-item.done::before { color:var(--success); background:var(--success-bg); border-color:var(--success) }
+.step-item.done::after { background:var(--success) }
+#guide-nav { display:flex; align-items:center; gap:16px; margin-top:var(--gap); padding:12px var(--gutter); min-height:61px; justify-content:space-between; background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); box-shadow:var(--shadow) }
+#guide-nav p { margin-left:auto; text-align:right }
+#guide-nav button { min-width:112px }
+.stack,.datum { display:flex; flex-direction:column; align-items:flex-start; gap:12px; min-width:0 }
+.stack p:empty,.stack output:empty { display:none }
+.datum { gap:8px; width:100% }
+.datum code { user-select:all; max-width:100% }
+.datum:not(:first-child) { border-top:1px solid var(--line); padding-top:16px }
+.stack button,.stack .button { width:100%; justify-content:center }
+#events input { width:16px; height:16px; min-height:0; margin:0; accent-color:var(--button) }
+#events label { cursor:pointer }
+#remove-stream { margin-top:12px; width:100% }
+#stream .rail { min-width:0 }
+#snapshot output:not(:empty) { font-weight:500 }
+@media(max-width:600px) {
+  #guide { padding:12px 8px }
+  .step-item { font-size:11px }
+  #guide-nav { display:grid; grid-template-columns:auto auto; gap:8px }
+  #guide-nav p { margin:0; grid-row:1; grid-column:1/-1; text-align:left }
+  #continue { justify-self:end; grid-column:2 }
+  #previous { justify-self:start }
+  #stream-tools button { flex:1 }
+}

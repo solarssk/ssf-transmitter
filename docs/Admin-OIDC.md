@@ -1,9 +1,11 @@
 # Console sign-in with Authentik
 
-The console is optional. Leave `SSF_ADMIN_ENABLED` unset or false to keep the
+The console is optional and currently in beta. Leave `SSF_ADMIN_ENABLED` unset or false to keep the
 admin routes unregistered and the existing Apple authorization flow unchanged.
-The initial page shows the current role, Apple connection action when configured,
-and sign-out. It does not expose a settings editor yet.
+Use a separate test deployment and dedicated receiver or Apple test account before enabling write actions against an existing integration.
+Both roles can check service health and recent operations. Administrators can
+manage the SSF receiver, webhook, directory sync and console sign-in.
+The service never returns stored secrets to the browser.
 
 ## Configure Authentik
 
@@ -28,8 +30,8 @@ and sign-out. It does not expose a settings editor yet.
 ## Configure the service
 
 Set these deployment variables and restart the single worker. Store the client
-secret using your deployment's secret management. Never put it in a browser,
-a committed environment file or a log.
+secret using your deployment's secret management. Keep credentials out of committed
+files and request logs.
 
 | Variable | Example or requirement |
 |---|---|
@@ -50,14 +52,15 @@ applications that could read same-origin content.
 
 ## Verify the connection
 
-Open `<SSF_BASE_URL>/admin`. The browser follows a code flow with PKCE S256.
+Open `<SSF_BASE_URL>/admin` and select **Continue with SSO**.
+The browser follows a code flow with PKCE S256.
 The confidential client uses HTTP Basic at the token endpoint. The server
 checks the configured issuer, signature, expiration, issue time, single client
 audience, nonce and any authorized-party claim. A missing or malformed group
 list denies access. Names match exactly and the administrator group wins
 if both are present. There is no password or bearer-token fallback.
 
-- Sign in as a viewer. The page should offer sign-out only.
+- Sign in as a viewer. Check that you can read the overview but cannot authorize Apple.
 - Sign in as an administrator. With Apple SCIM configured, the page also
   offers **Authorize Apple SCIM**. Only proceed when ready to authorize
   the connection and start a sync. Complete it in the same browser session.
@@ -82,6 +85,114 @@ cannot be reversed by delayed callbacks. Group changes at the provider
 are not pushed to the service. Restart to invalidate all sessions immediately.
 The browser receives only opaque Secure, HttpOnly, SameSite=Lax host cookies
 and a CSRF value for actions. The service discards provider tokens after validation.
+
+## Set up SSF
+
+Sign in with the deployment's administrator group. The **Setup guide** starts
+when there is no stream. You can reopen it from any tab. Each step saves
+independently. Leaving the guide keeps saved changes.
+
+| Step | What to do | What confirms it |
+|---|---|---|
+| Receiver | Enter the audience, HTTPS push URL and any bearer token supplied by your receiver. Select events. | **Verify and register** saves only after an empty HTTP 202. If the receiver registers itself, refresh instead. |
+| Webhook | Copy the POST URL into Authentik. Match the authentication mode and credential on both sides. | **Listen for 60 seconds** watches for a new authenticated JSON request. Send one from Authentik. Other incoming traffic can also trigger the indicator. |
+| Directory | Optionally review [sync scope](#change-directory-sync-settings) and authorize Apple. | Check the first completed run. Authorization can change Apple accounts and returns to **Directory sync**. |
+| OIDC | Keep the current login or test a new client or group mapping. | A verified administrator login activates the proposed configuration and signs everyone out. |
+| Review | Check service status and the queue. | **Finish** returns to the regular tabs. |
+
+### Manage the receiver
+
+Open **SSF stream**. **Send test SET** sends a real signed verification to the
+saved receiver, even when paused. **Pause** preserves queued deliveries.
+Events received while paused are not queued for this stream. **Resume** verifies
+the receiver before enabling delivery. Leave the URL and token fields empty
+to preserve them. Replacing the destination requires a new token.
+
+Changing the audience, destination, credentials or subscriptions can discard
+pending deliveries. Deletion removes the stream and its pending events.
+Check the confirmation count first. A conflict requires a refresh.
+Use [queue recovery](API.md#get-ssfdeliverystatus) for blocked events.
+
+### Manage webhook intake
+
+**Webhook** controls the single Authentik endpoint. Pause returns HTTP 503.
+Changing authentication requires a new credential of at least 32 printable
+ASCII characters, distinct from the management token. Update Authentik at
+the same time. Credentials take effect immediately. Pausing or resuming with no new credential
+keeps its existing source: an environment-owned credential is not copied into
+SQLite, so later deployment rotations still apply. **Run local check** uses a
+synthetic event to exercise authentication and mapping without queueing a SET.
+The incoming request indicator resets on restart or after a webhook edit.
+A real notification can trigger normal delivery.
+
+### Change or recover sign-in
+
+Open **OIDC** to change the client ID, secret and groups. You can also switch
+between Authentik application issuers on the original HTTPS origin. A new
+issuer or client ID requires a fresh secret. Complete **Test login and apply**
+in the same browser within five minutes. A rejected trial leaves the previous configuration active. Once the authorized
+commit begins, the saved policy is applied even if the browser disconnects.
+After success, sign in again.
+
+Startup still requires valid deployment settings. Encrypted SQLite overrides
+take priority, including webhook changes when the console is disabled.
+Unreadable overrides disable console sign-in or pause webhook intake respectively;
+delivery and directory workers continue. Protect the database and preserve its
+encryption key. To recover, restart
+with the relevant flag below and known-good deployment credentials.
+
+| Temporary flag | Effect at startup |
+|---|---|
+| `SSF_ADMIN_USE_ENV=true` | Ignore saved login settings and use the deployment issuer, credentials and groups. |
+| `SSF_WEBHOOK_USE_ENV=true` | Ignore saved webhook mode, credential and pause state. Intake starts enabled. |
+
+These flags leave saved values in place. Save corrected settings, remove
+the temporary flag and restart. For a different issuer origin, change the
+deployment configuration first and use the login recovery flag.
+
+## Check delivery
+
+The most recent attempt and the most recent receipt can differ. A receipt means
+the receiver returned an empty HTTP 202. It says nothing about device behavior.
+History spans stream changes and retains up to 500 records of each type. Directory
+status and last successful sync refer to the current Apple authorization; the
+run history also shows previous authorizations.
+An empty history can also mean older records have expired.
+
+## Change directory sync settings
+
+Open **Directory sync** as an administrator. Apple and Authentik directory
+credentials still come from the deployment.
+
+| Setting | What to check before saving |
+|---|---|
+| Users to sync | Choose one Authentik group by UUID or all internal users. Removing the filter widens the scope and requires confirmation. |
+| Sync every | Enter a positive whole number and choose seconds, minutes or hours. Saving reschedules the timer. |
+| Account updates | Start with changed fields only. Narrow modes can leave differences unresolved. A full profile update can overwrite additional addresses. |
+| Account recovery | Leave off unless you have verified ownership of matching Apple accounts without an external ID. |
+
+**Save changes** opens a summary. Confirm to persist the edited fields in
+SQLite. A running sync keeps its original settings. New runs pick up the
+saved values. **Discard** restores the last loaded values. A conflicting save
+preserves the form. Reload to review the newer values before trying again.
+
+A field marked **Locked by ENV** is controlled by its deployment variable.
+Change or remove that variable and restart the service. Removing it can
+reactivate an older database override. Check the effective scope again.
+Authorization uses the saved settings and starts a sync. Save or discard
+pending edits first.
+
+## Reading the status
+
+**Overview** shows up to five recent operations. **Deliveries** lists the last
+12 delivery outcomes. **Directory sync** shows up to six runs. No queued
+payloads, credentials or user identifiers appear in these lists.
+
+The overview loads on entry and on **Refresh**. Times use the browser's time
+zone. After a minute the snapshot is marked out of date. A failed refresh
+labels the previous data as stale. An expired session hides it on refresh.
+Enable JavaScript for the overview. Preserve the console's per-response Content Security Policy through the proxy.
+The guide uses local Tabler components and icons. It requires no CDN or additional service.
 
 ## Disable or roll back
 

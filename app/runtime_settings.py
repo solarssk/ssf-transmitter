@@ -18,6 +18,7 @@ from uuid import UUID
 import aiosqlite
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.admin_sessions import AdminWrite
 from app.config import _parse_apple_scim_update_mode, settings
 from app.scim.coordination import scim_operation, sync_schedule
 
@@ -165,7 +166,7 @@ def preview(current: Snapshot, changes: dict[str, object]) -> Snapshot:
         raise ValueError("Invalid SCIM settings") from None
 
 
-async def _audit(db: aiosqlite.Connection, actor: str, fields: list[str], now: int) -> int:
+async def audit_change(db: aiosqlite.Connection, actor: str, fields: list[str], now: int) -> int:
     key = settings.pii_pepper or settings.ssf_management_token
     digest = hmac.new(key.encode(), b"settings-audit\0" + actor.encode(), hashlib.sha256).hexdigest()
     rows = await db.execute_fetchall(
@@ -179,7 +180,12 @@ async def _audit(db: aiosqlite.Connection, actor: str, fields: list[str], now: i
 
 
 async def save_settings(
-    changes: dict[str, object], *, expected_revision: int, actor: str, confirm_scope: bool = False
+    changes: dict[str, object],
+    *,
+    expected_revision: int,
+    actor: str,
+    confirm_scope: bool = False,
+    authority: AdminWrite | None = None,
 ) -> Snapshot:
     """Save validated overrides and a redacted audit entry as one transaction."""
     changes = changes.copy()
@@ -214,10 +220,17 @@ async def save_settings(
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                     (key, value, now),
                 )
-        revision = await _audit(db, actor, fields, now)
-        await db.commit()
-        if current.values.sync_interval != proposed.values.sync_interval:
-            sync_schedule().changed.set()
+        revision = await audit_change(db, actor, fields, now)
+
+        def publish() -> None:
+            if current.values.sync_interval != proposed.values.sync_interval:
+                sync_schedule().changed.set()
+
+        if authority is not None:
+            await authority.commit(db, publish)
+        else:
+            await db.commit()
+            publish()
         return Snapshot(revision, proposed.values, proposed.sources)
 
 

@@ -6,9 +6,9 @@ Extra fields are forbidden on all models to prevent parameter smuggling.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, SecretStr, field_validator
 
 # ---------------------------------------------------------------------------
 # Supported values
@@ -146,3 +146,51 @@ class StreamPatchRequest(BaseModel):
     def _validate_events(cls, v: list[str] | None) -> list[str] | None:
         """Canonicalize and validate requested event URIs when provided."""
         return None if v is None else _validate_event_uris(v)
+
+
+class ConsoleSettingsPatch(BaseModel):
+    """Sparse browser override. Only clearing group_id can widen the directory scope."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    revision: int
+    confirm_scope: bool = False
+    group_id: str | None = None
+    sync_interval: int | None = None
+    update_mode: str | None = None
+    allow_username_recovery: bool | None = None
+
+    @field_validator("sync_interval")
+    @classmethod
+    def validate_interval(cls, value: int | None) -> int | None:
+        if value is not None and not 1 <= value <= 2_147_483_647:
+            raise ValueError("Invalid sync interval")
+        return value
+
+
+class ConsoleCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    revision: str
+
+
+class ReceiverCommand(ConsoleCommand):
+    pending: int = 0
+    action: Literal["register", "edit", "pause", "resume", "verify", "delete"]
+    audience: str | None = None
+    endpoint: str | None = None
+    token: SecretStr | None = None
+    events: list[str] | None = None
+    confirm: bool = False
+
+
+class WebhookCommand(ConsoleCommand):
+    mode: Literal["bearer", "hmac"]
+    credential: SecretStr | None = None
+    enabled: bool
+
+
+class LoginCommand(ConsoleCommand):
+    issuer: str
+    client_id: str
+    client_secret: SecretStr | None = None
+    admin_group: str
+    viewer_group: str | None = None

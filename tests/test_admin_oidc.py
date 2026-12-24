@@ -307,7 +307,8 @@ def test_apple_handoff_requires_initiating_session_and_valid_csrf(browser, provi
     exchange.assert_not_awaited()
     assert browser.get(APPLE_CALLBACK, params=params).status_code == 200
     assert browser.get(APPLE_CALLBACK, params=params).status_code == 403
-    exchange.assert_awaited_once_with("apple-code")
+    assert exchange.await_args.args == ("apple-code",)
+    assert exchange.await_args.kwargs["authority"].actor.role is admin_sessions.Role.ADMIN
 
 
 def test_capacity_failures(browser, provider, monkeypatch):
@@ -333,3 +334,700 @@ def test_expired_callback_and_session_are_rejected_over_http(browser, provider, 
     params = provider.start(browser)
     assert browser.get(CALLBACK, params=params).status_code == 400
     assert len(provider.exchanges) == 1
+
+
+def test_overview_for_authenticated_viewer_and_generic_error(browser, provider, tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from app import database
+
+    endpoint = CONSOLE + "/overview"
+    path = tmp_path / "overview.db"
+    monkeypatch.setattr(database, "settings", replace(database.settings, database_path=str(path)))
+    assert browser.get(endpoint).status_code == 401
+    provider.claims["groups"] = [VIEWER]
+    with browser:
+        assert provider.login(browser).status_code == 303
+        assert browser.get(endpoint).json()["pending"] == 0
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("INSERT INTO operation_history (kind,finished_at,outcome) VALUES ('sync',1,'private-error')")
+            db.commit()
+        failed = browser.get(endpoint)
+        assert failed.status_code == 503
+        assert "private-error" not in failed.text
+
+
+def test_browser_landing_and_console_policy(browser, provider):
+    html = {"Accept": "text/html"}
+    landing = browser.get(CONSOLE, headers=html)
+    assert landing.status_code == 200
+    assert CONSOLE + "/login" in landing.text
+    assert "csrf" not in landing.text
+    assert config.settings.ssf_issuer not in landing.text
+    assert browser.get(CONSOLE + "/overview").status_code == 401
+    assert provider.login(browser).status_code == 303
+    page = browser.get(CONSOLE, headers=html)
+    policy = page.headers["content-security-policy"]
+    assert "unsafe-inline" not in policy
+    assert "default-src 'none'" in policy
+    assert "frame-ancestors 'none'" in policy
+    assert "form-action 'self' https://appleid.apple.com" in policy
+    assert "connect-src 'self'" in policy
+    nonce = policy.split("script-src 'nonce-")[1].split("'")[0]
+    assert f"style-src 'nonce-{nonce}'" in policy
+    assert f'<script nonce="{nonce}">' in page.text
+    assert f'<style nonce="{nonce}">' in page.text
+    assert nonce not in browser.get(CONSOLE).text
+    assert CONSOLE + "/overview" in page.text
+    assert BASE + "/.well-known/ssf-configuration" in page.text
+    assert page.text.count('<button role="tab"') == 6
+    assert page.text.count('<section role="tabpanel"') == 6
+    assert 'id="editor"' in page.text
+    assert 'id="authorize"' in page.text
+    assert page.headers["cache-control"] == "no-store"
+    csrf = browser.get(SESSION).json()["csrf"]
+    assert browser.post(LOGOUT, data={"csrf": csrf}, headers=html).headers["location"] == CONSOLE
+    assert browser.get(CONSOLE + "/overview").status_code == 401
+
+
+def test_browser_login_errors_offer_safe_restart(browser, provider):
+    html = {"Accept": "text/html"}
+    provider.claims.clear()
+    denied = browser.get(CALLBACK, params=provider.start(browser), headers=html)
+    assert denied.status_code == 403
+    assert "Access denied" in denied.text
+    assert "private-code" not in denied.text
+    assert "private-subject" not in denied.text
+    assert CONNECT not in denied.text
+    provider.metadata["issuer"] = "https://other.example.test/"
+    failed = browser.get(CONSOLE + "/login", headers=html)
+    assert failed.status_code == 502
+    assert "Sign-in unavailable" in failed.text
+    assert "other.example.test" not in failed.text
+
+
+def test_console_browser_apple_success_returns_to_directory(browser, provider, monkeypatch):
+    monkeypatch.setattr(apple_scim, "_exchange_authorization_code", AsyncMock(return_value=(3600, True)))
+    monkeypatch.setattr(apple_scim, "_background_sync", AsyncMock())
+    assert provider.login(browser).status_code == 303
+    redirect = browser.post(CONNECT, data={"csrf": browser.get(SESSION).json()["csrf"]})
+    state = parse_qs(urlsplit(redirect.headers["location"]).query)["state"][0]
+    params = {"state": state, "code": "private-code"}
+    result = browser.get(APPLE_CALLBACK, params=params, headers={"Accept": "text/html"})
+    assert result.status_code == 303
+    assert result.headers["location"] == CONSOLE + "#directory"
+    assert browser.get(APPLE_CALLBACK, params=params).status_code == 403
+
+
+def test_console_html_escapes_issuer_and_limits_apple_origin(provider):
+    from app.admin_sessions import Role, Session
+    from app.admin_ui import dashboard
+
+    session = Session("private", Role.ADMIN, 0)
+    cfg = replace(config.settings, ssf_issuer='https://example.test/</code><script>alert("x")</script>')
+    page = dashboard(cfg, session)
+    assert b"&lt;script&gt;" in page.body
+    assert b"<script>alert" not in page.body
+    with pytest.raises(ValueError, match="Invalid Apple authorization host"):
+        dashboard(replace(cfg, apple_scim_authorize_url="https://example.test; bad/"), session)
+    viewer = dashboard(cfg, replace(session, role=Role.VIEWER))
+    assert b'id="authorize"' not in viewer.body
+    assert "appleid.apple.com" not in viewer.headers["content-security-policy"]
+
+
+@pytest.fixture
+def settings_client(browser, provider, tmp_path, monkeypatch):
+    from app import database, runtime_settings
+
+    for key in runtime_settings.ScimOptions.model_fields:
+        monkeypatch.delenv(f"APPLE_SCIM_{key.upper()}", raising=False)
+    cfg = replace(config.settings, database_path=str(tmp_path / "console.db"))
+    monkeypatch.setattr(database, "settings", cfg)
+    monkeypatch.setattr(runtime_settings, "settings", cfg)
+    with browser:
+        yield browser
+
+
+SETTINGS_URL = CONSOLE + "/settings"
+GROUP_ID = "705333c9-4088-47db-9572-a3386001c7d3"
+
+
+def test_settings_require_admin_and_csrf(settings_client, provider):
+    client = settings_client
+    patch = {"revision": 0, "sync_interval": 120}
+    assert client.get(SETTINGS_URL).status_code == 401
+    assert client.patch(SETTINGS_URL, json=patch).status_code == 401
+    provider.claims["groups"] = [VIEWER]
+    assert provider.login(client).status_code == 303
+    headers = {CSRF: client.get(SESSION).json()["csrf"]}
+    assert client.get(SETTINGS_URL).status_code == 403
+    assert client.patch(SETTINGS_URL, headers=headers, json=patch).status_code == 403
+    provider.claims["groups"] = [ADMIN]
+    assert provider.login(client).status_code == 303
+    assert client.patch(SETTINGS_URL, headers=headers, json=patch).status_code == 403
+    assert client.patch(SETTINGS_URL, json=patch).status_code == 403
+    assert client.get(SETTINGS_URL).json()["revision"] == 0
+
+
+def test_directory_edit_persists_sparse_fields_and_requires_scope_confirmation(settings_client, provider):
+    client = settings_client
+    assert provider.login(client).status_code == 303
+    headers = {CSRF: client.get(SESSION).json()["csrf"]}
+    start = client.get(SETTINGS_URL).json()
+    assert set(start) == {"revision", "sources", "values"}
+    assert set(start["values"]) == {"sync_interval", "group_id", "update_mode", "allow_username_recovery"}
+    patch = {"revision": 0, "sync_interval": 900, "group_id": GROUP_ID, "update_mode": "emails_only"}
+    assert client.patch(SETTINGS_URL, json=patch, headers=headers).status_code == 403
+    saved = client.patch(SETTINGS_URL, json={**patch, "confirm_scope": True}, headers=headers)
+    assert saved.status_code == 200
+    assert saved.json()["revision"] == 1
+    assert saved.json()["sources"]["group_id"] == "database"
+    assert client.patch(SETTINGS_URL, json=patch, headers=headers).status_code == 409
+    updated = client.patch(SETTINGS_URL, json={"revision": 1, "allow_username_recovery": True}, headers=headers)
+    assert updated.json()["values"] == {
+        "allow_username_recovery": True,
+        "group_id": GROUP_ID,
+        "sync_interval": 900,
+        "update_mode": "emails_only",
+    }
+    reset = {"revision": 2, "group_id": None}
+    assert client.patch(SETTINGS_URL, json=reset, headers=headers).status_code == 403
+    assert client.get(SETTINGS_URL).json() == updated.json()
+    cleared = client.patch(SETTINGS_URL, json={**reset, "confirm_scope": True}, headers=headers)
+    assert cleared.json()["values"]["group_id"] is None
+    assert cleared.json()["sources"]["group_id"] == "default"
+
+
+def test_reject_locked_invalid_or_oversized_settings(settings_client, provider, monkeypatch):
+    client = settings_client
+    monkeypatch.setenv("APPLE_SCIM_UPDATE_MODE", "patch_all")
+    assert provider.login(client).status_code == 303
+    headers = {CSRF: client.get(SESSION).json()["csrf"]}
+    assert client.get(SETTINGS_URL).json()["sources"]["update_mode"] == "environment"
+    locked = {"revision": 0, "sync_interval": 75, "update_mode": "emails_only"}
+    assert client.patch(SETTINGS_URL, json=locked, headers=headers).status_code == 403
+    assert client.patch(SETTINGS_URL, data={"csrf": headers[CSRF]}).status_code == 415
+    assert client.patch(SETTINGS_URL, headers=headers, json={"x": "a" * 4100}).status_code == 413
+    for changes in (
+        {"sync_interval": 0},
+        {"sync_interval": 2**64},
+        {"sync_interval": True},
+        {"allow_username_recovery": 1},
+        {"group_id": "private-value"},
+        {"access_token": "private-value"},
+        {"confirm_scope": "true"},
+        {},
+    ):
+        result = client.patch(SETTINGS_URL, json={"revision": 0, **changes}, headers=headers)
+        assert result.status_code == 422
+        assert "private-value" not in result.text
+    assert client.get(SETTINGS_URL).json()["revision"] == 0
+
+
+def test_unavailable_directory_settings_return_generic_error(settings_client, provider, monkeypatch):
+    from app import runtime_settings
+
+    client = settings_client
+    assert provider.login(client).status_code == 303
+    headers = {CSRF: client.get(SESSION).json()["csrf"]}
+    error = runtime_settings.InvalidStoredSettings("private-error")
+    monkeypatch.setattr(runtime_settings, "read_settings", AsyncMock(side_effect=error))
+    monkeypatch.setattr(runtime_settings, "save_settings", AsyncMock(side_effect=error))
+    for response in (
+        client.get(SETTINGS_URL),
+        client.patch(SETTINGS_URL, json={"revision": 0, "sync_interval": 60}, headers=headers),
+    ):
+        assert response.status_code == 503
+        assert "private-error" not in response.text
+
+
+CONNECTIONS = CONSOLE + "/connections"
+RECEIVER = CONSOLE + "/receiver"
+HOOK = CONSOLE + "/webhook"
+TRIAL = CONSOLE + "/oidc"
+
+
+def _admin_headers(client, provider):
+    assert provider.login(client).status_code == 303
+    return {CSRF: client.get(SESSION).json()["csrf"]}
+
+
+def test_connections_require_admin_session_and_csrf(settings_client, provider):
+    client = settings_client
+    assert client.get(CONNECTIONS).status_code == 401
+    provider.claims["groups"] = [VIEWER]
+    viewer = _admin_headers(client, provider)
+    assert client.get(CONNECTIONS).status_code == 403
+    assert 'id="receiver-form"' not in client.get(CONSOLE).text
+    for url in (RECEIVER, HOOK, HOOK + "-test", TRIAL):
+        assert client.patch(url, json={}, headers=viewer).status_code == 403
+    provider.claims["groups"] = [ADMIN]
+    headers = _admin_headers(client, provider)
+    for url in (RECEIVER, HOOK, HOOK + "-test", TRIAL):
+        assert client.patch(url, json={}).status_code == 403
+        assert client.patch(url, json={"unknown": "private-test-value"}, headers=headers).status_code == 422
+        assert client.patch(url, json={"revision": "a" * 17000}, headers=headers).status_code == 413
+        assert client.patch(url, content=b"{}", headers=headers).status_code == 415
+
+
+def test_connection_write_rechecks_session_after_body(settings_client, provider, monkeypatch):
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    state = client.get(CONNECTIONS).json()["webhook"]
+    cookie = client.cookies.get(SESSION_COOKIE)
+    sessions = client.app.state.admin_sessions
+    original = Request.stream
+
+    async def interrupted_body(request):
+        async for part in original(request):
+            if part and request.url.path.endswith("/admin/webhook"):
+                sessions.logout(Response(), cookie, "")
+            yield part
+
+    monkeypatch.setattr(Request, "stream", interrupted_body)
+    payload = {"revision": state["revision"], "mode": state["mode"], "enabled": False}
+    assert client.patch(HOOK, json=payload, headers=headers).status_code == 401
+    assert client.app.state.integrations.webhook.enabled
+
+
+def test_receiver_lifecycle_and_verification(settings_client, provider, monkeypatch, caplog):
+    client = settings_client
+    headers = _admin_headers(client, provider)
+
+    def state():
+        return client.get(CONNECTIONS).json()["receiver"]
+
+    def change(action, **values):
+        return client.patch(
+            RECEIVER, json={"revision": state()["revision"], "action": action, **values}, headers=headers
+        )
+
+    secret = "synthetic-receiver-credential"
+    proposal = {
+        "endpoint": "https://receiver.example.org/notify",
+        "audience": "apple",
+        "token": secret,
+        "events": state()["supported"],
+    }
+    push = AsyncMock(return_value=False)
+    monkeypatch.setattr("app.routes.streams.push_verification_set", push)
+    assert change("register", **{**proposal, "endpoint": "http://127.0.0.1/"}).status_code == 422
+    push.assert_not_called()
+    assert change("register", **proposal).status_code == 502
+    assert state()["status"] is None
+    push.return_value = True
+    assert change("register", **proposal).status_code == 200
+    assert state()["status"] == "enabled"
+    previous = state()["revision"]
+    assert change("edit", audience="updated", events=state()["events"][:1]).status_code == 200
+    assert change("verify").status_code == 200
+    assert push.await_args.args[0].endpoint_token == secret
+    assert (
+        change("edit", endpoint="https://other.example.org/", audience="apple", events=state()["events"]).status_code
+        == 422
+    )
+    assert change("pause").status_code == 200
+    assert state()["status"] == "paused"
+    assert client.patch(RECEIVER, json={"revision": previous, "action": "resume"}, headers=headers).status_code == 409
+    assert change("resume").status_code == 200
+    assert change("delete", confirm=True, pending=10).status_code == 409
+    assert change("delete").status_code == 409
+    assert change("delete", confirm=True).status_code == 200
+    assert state()["status"] is None
+    assert secret not in client.get(CONNECTIONS).text + caplog.text
+
+
+def test_receiver_compare_again_after_verification(settings_client, provider, monkeypatch):
+    from app import database
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    state = client.get(CONNECTIONS).json()["receiver"]
+
+    async def concurrent(stream):
+        await database.save_stream(replace(stream, aud="other"))
+        return True
+
+    monkeypatch.setattr("app.routes.streams.push_verification_set", concurrent)
+    payload = {
+        "revision": state["revision"],
+        "action": "register",
+        "audience": "new",
+        "endpoint": "https://receiver.example.org/events",
+        "events": state["supported"],
+    }
+    assert client.patch(RECEIVER, json=payload, headers=headers).status_code == 409
+    assert client.get(CONNECTIONS).json()["receiver"]["audience"] == "other"
+
+
+def test_hook_rotation_persistence_and_local_probe(settings_client, provider, caplog):
+    import asyncio
+
+    from app import database
+    from app.admin_integrations import Integrations
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+
+    def state():
+        return client.get(CONNECTIONS).json()["webhook"]
+
+    def check():
+        return client.patch(HOOK + "-test", headers=headers, json={"revision": state()["revision"]})
+
+    assert check().status_code == 200
+    assert state()["received"] is None
+    value = "synthetic-credential-for-webhook-testing"
+    payload = {"revision": state()["revision"], "mode": "bearer", "enabled": True}
+    for secret in (None, "short", config.settings.ssf_management_token):
+        assert client.patch(HOOK, json={**payload, "credential": secret}, headers=headers).status_code == 422
+    assert client.patch(HOOK, json={**payload, "credential": value}, headers=headers).status_code == 200
+    assert client.patch(HOOK, json=payload, headers=headers).status_code == 409
+    assert check().status_code == 200
+    assert state()["received"] is None
+    assert client.post(state()["url"], json={}).status_code == 401
+    auth = {"Authorization": "Bearer " + value}
+    assert client.post(state()["url"], headers=auth, json={}).status_code == 200
+    assert state()["sequence"] == 1
+    assert state()["received"] is not None
+    payload.update(revision=state()["revision"], enabled=False)
+    assert client.patch(HOOK, json=payload, headers=headers).status_code == 200
+    assert check().status_code == 422
+    assert client.post(state()["url"], headers=auth, json={}).status_code == 503
+    rows = asyncio.run(database.init_db())
+    restored = Integrations(None, config.settings)
+    restored.restore(rows, deployment_login=False, deployment_webhook=True)
+    assert restored.webhook.enabled
+    assert restored.webhook.mode == "hmac"
+    restored.restore(rows, deployment_login=False)
+    assert not restored.webhook.enabled
+    assert restored.webhook.credential == value
+    assert value not in client.get(CONNECTIONS).text + caplog.text + str(rows)
+    restored.restore({"console.webhook": "broken"}, deployment_login=False)
+    assert not restored.webhook.enabled
+
+
+def test_oidc_trial_only_commits_after_admin_callback(settings_client, provider, caplog):
+    import asyncio
+
+    from app import database
+    from app.admin_integrations import Integrations
+    from app.admin_oidc import Provider
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    old = client.get(CONNECTIONS).json()["oidc"]
+    secret = "synthetic-rotated-oidc-secret"
+    payload = {**old, "admin_group": "new-admin", "client_secret": secret}
+    del payload["callback"]
+    for change in (
+        {"issuer": "https://other.example.org/application/o/console/"},
+        {"viewer_group": "new-admin"},
+        {"client_id": "changed", "client_secret": None},
+    ):
+        assert client.patch(TRIAL, json={**payload, **change}, headers=headers).status_code == 422
+
+    def trial():
+        response = client.patch(TRIAL, json=payload, headers=headers)
+        assert response.status_code == 200
+        assert secret not in response.text
+        provider.params = {k: v[0] for k, v in parse_qs(urlsplit(response.json()["url"]).query).items()}
+        return {"code": "private-code", "state": provider.params["state"]}
+
+    assert client.get(CALLBACK, params=trial()).status_code == 403
+    assert client.get(CONNECTIONS).json()["oidc"] == old
+    provider.claims["groups"] = ["new-admin"]
+    params = trial()
+    assert "console.oidc" not in asyncio.run(database.init_db())
+    assert client.get(CALLBACK, params=params).status_code == 303
+    assert client.get(SESSION).status_code == 401
+    assert client.get(CALLBACK, params=params).status_code == 400
+    assert provider.login(client).status_code == 303
+    assert client.get(CONNECTIONS).json()["oidc"]["admin_group"] == "new-admin"
+    rows = asyncio.run(database.init_db())
+    assert secret not in str(rows) + client.get(CONNECTIONS).text + caplog.text
+    restored = Integrations(Provider.from_env(config.settings), config.settings)
+    restored.restore(rows, deployment_login=True)
+    assert restored.provider.grants.admin_group == ADMIN
+    restored.restore(rows, deployment_login=False)
+    assert restored.provider.grants.admin_group == "new-admin"
+    assert restored.provider.client_secret == secret
+
+
+def test_trial_bound_to_original_session(settings_client, provider):
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    data = client.get(CONNECTIONS).json()["oidc"]
+    del data["callback"]
+    attempt = client.patch(TRIAL, json=data, headers=headers)
+    state = parse_qs(urlsplit(attempt.json()["url"]).query)["state"][0]
+    client.cookies.delete(SESSION_COOKIE)
+    assert client.get(CALLBACK, params={"code": "private-code", "state": state}).status_code == 401
+    assert len(provider.exchanges) == 1
+
+
+def test_receiver_invalid_configuration_and_token_rotation(settings_client, provider, monkeypatch):
+    client = settings_client
+    headers = _admin_headers(client, provider)
+
+    def send(action, **values):
+        state = client.get(CONNECTIONS).json()["receiver"]
+        return client.patch(RECEIVER, headers=headers, json={"revision": state["revision"], "action": action, **values})
+
+    proposal = {"audience": "apple", "endpoint": "https://receiver.example.org/events"}
+    assert send("verify").status_code == 409
+    for change in (
+        {"audience": None},
+        {"audience": " "},
+        {"events": []},
+        {"events": ["unsupported"]},
+        {"token": " invalid"},
+        {"token": "invalid\n"},
+        {"token": "ą"},
+    ):
+        events = client.get(CONNECTIONS).json()["receiver"]["supported"]
+        assert send("register", **(proposal | {"events": events} | change)).status_code == 422
+
+    events = client.get(CONNECTIONS).json()["receiver"]["supported"]
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.routes.streams.push_verification_set", push)
+    assert send("register", **proposal, events=events).status_code == 200
+    assert send("register", **proposal, events=events).status_code == 409
+    assert send("edit", audience="apple", events=events, token="replacement").status_code == 200
+    assert send("verify").status_code == 200
+    assert push.await_args.args[0].endpoint_token == "replacement"
+
+
+@pytest.mark.parametrize("reason", ["mapper", "auth"])
+def test_failed_local_webhook_probe_does_not_leak_details(settings_client, provider, monkeypatch, reason):
+    from fastapi import HTTPException
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    state = client.get(CONNECTIONS).json()["webhook"]
+    if reason == "mapper":
+        monkeypatch.setattr("app.routes.console.map_authentik_event", lambda _: [])
+    else:
+
+        def reject(*args):
+            raise HTTPException(401, "private-probe-error")
+
+        monkeypatch.setattr("app.routes.console.webhook._authenticate_webhook", reject)
+    response = client.patch(HOOK + "-test", headers=headers, json={"revision": state["revision"]})
+    assert response.status_code == 422
+    assert "private-probe-error" not in response.text
+
+
+def test_unavailable_oidc_configuration_and_failed_trial(settings_client, provider):
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    payload = client.get(CONNECTIONS).json()["oidc"]
+    del payload["callback"]
+    state = client.app.state.integrations
+    saved = state.provider
+    state.provider = None
+    assert client.get(CONNECTIONS).status_code == 503
+    assert client.patch(TRIAL, json=payload, headers=headers).status_code == 503
+    state.provider = saved
+    provider.metadata["issuer"] = "https://unexpected.example.test/"
+    response = client.patch(TRIAL, json=payload, headers=headers)
+    assert response.status_code == 502
+    assert not client.app.state.admin_sessions._pending
+    assert client.get(CONNECTIONS).json()["oidc"]["revision"] == payload["revision"]
+
+
+def test_receiver_queue_changes_during_verification(settings_client, provider, monkeypatch):
+    from app import database
+    from app.events import outbox
+    from app.events.mapper import MappedEvent
+    from app.models import SUPPORTED_EVENT_URIS
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    state = client.get(CONNECTIONS).json()["receiver"]
+    proposal = {
+        "revision": state["revision"],
+        "action": "register",
+        "audience": "apple",
+        "endpoint": "https://receiver.example.org/events",
+        "events": sorted(SUPPORTED_EVENT_URIS),
+    }
+    assert client.patch(RECEIVER, headers=headers, json=proposal).status_code == 200
+    state = client.get(CONNECTIONS).json()["receiver"]
+
+    async def concurrent(stream):
+        current = await database.get_first_stream()
+        assert current is not None
+        monkeypatch.setattr(outbox, "sign_set", lambda **kwargs: "synthetic-set")
+        uri = "https://schemas.openid.net/secevent/caep/event-type/session-revoked"
+        await outbox.enqueue_events(
+            [current], [MappedEvent(uri=uri, payload={}, txn="test-transaction")], "user@example.test"
+        )
+        return True
+
+    monkeypatch.setattr("app.routes.streams.push_verification_set", concurrent)
+    reply = client.patch(
+        RECEIVER, headers=headers, json={**proposal, "revision": state["revision"], "action": "edit", "audience": "new"}
+    )
+    assert reply.status_code == 409
+    updated = client.get(CONNECTIONS).json()["receiver"]
+    assert updated["audience"] == "apple"
+    assert updated["pending"] == 1
+
+
+def test_trial_rejects_replaced_admin_session(settings_client, provider):
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    data = client.get(CONNECTIONS).json()["oidc"]
+    del data["callback"]
+    attempt = client.patch(TRIAL, json=data, headers=headers)
+    state = parse_qs(urlsplit(attempt.json()["url"]).query)["state"][0]
+    other = TestClient(client.app, base_url=ORIGIN, follow_redirects=False)
+    assert provider.login(other).status_code == 303
+    client.cookies.delete(SESSION_COOKIE)
+    client.cookies.set(SESSION_COOKIE, other.cookies.get(SESSION_COOKIE))
+    assert client.get(CALLBACK, params={"code": "private-code", "state": state}).status_code == 403
+    assert len(provider.exchanges) == 2
+
+
+def test_receiver_revocation_during_verification_rolls_back(settings_client, provider, monkeypatch):
+    import asyncio
+
+    from starlette.responses import Response
+
+    from app import database
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    state = client.get(CONNECTIONS).json()["receiver"]
+    cookie = client.cookies.get(SESSION_COOKIE)
+
+    async def verify(_stream):
+        client.app.state.admin_sessions.logout(Response(), cookie, "")
+        return True
+
+    monkeypatch.setattr("app.routes.streams.push_verification_set", verify)
+    payload = {
+        "revision": state["revision"],
+        "action": "register",
+        "audience": "new",
+        "endpoint": "https://receiver.example.org/events",
+        "events": state["supported"],
+    }
+    assert client.patch(RECEIVER, json=payload, headers=headers).status_code == 401
+    assert asyncio.run(database.get_first_stream()) is None
+
+
+@pytest.mark.parametrize("kind", ["receiver", "webhook", "oidc", "directory"])
+def test_console_revocation_at_database_boundary(settings_client, provider, monkeypatch, kind):
+    import asyncio
+
+    from starlette.responses import Response
+
+    from app import database, runtime_settings
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    data = client.get(CONNECTIONS).json()
+    cookie = client.cookies.get(SESSION_COOKIE)
+    state = client.app.state.integrations
+    original = runtime_settings.audit_change
+
+    async def revoke_after_audit(*args, **kwargs):
+        revision = await original(*args, **kwargs)
+        client.app.state.admin_sessions.logout(Response(), cookie, "")
+        return revision
+
+    monkeypatch.setattr(runtime_settings, "audit_change", revoke_after_audit)
+    if kind == "receiver":
+        proposal = {
+            "revision": data["receiver"]["revision"],
+            "action": "register",
+            "audience": "apple",
+            "endpoint": "https://receiver.example.org/events",
+            "events": data["receiver"]["supported"],
+        }
+        result = client.patch(RECEIVER, headers=headers, json=proposal)
+    elif kind == "webhook":
+        proposal = {"revision": data["webhook"]["revision"], "mode": data["webhook"]["mode"], "enabled": False}
+        result = client.patch(HOOK, headers=headers, json=proposal)
+    elif kind == "directory":
+        result = client.patch(SETTINGS_URL, headers=headers, json={"revision": 0, "sync_interval": 120})
+    else:
+        proposal = {**data["oidc"], "admin_group": "new-admin"}
+        del proposal["callback"]
+        trial = client.patch(TRIAL, json=proposal, headers=headers)
+        assert trial.status_code == 200
+        provider.params = {k: v[0] for k, v in parse_qs(urlsplit(trial.json()["url"]).query).items()}
+        provider.claims["groups"] = ["new-admin"]
+        result = client.get(CALLBACK, params={"code": "private-code", "state": provider.params["state"]})
+    assert result.status_code == 401
+    assert asyncio.run(database.get_first_stream()) is None
+    assert asyncio.run(database.init_db()) == {}
+    assert asyncio.run(runtime_settings.recent_changes()) == []
+    assert state.webhook.enabled
+    assert state.provider.grants.admin_group == ADMIN
+
+
+def test_pause_only_keeps_environment_credential_ownership(settings_client, provider):
+    import asyncio
+    import json
+
+    from app import database
+    from app.admin_integrations import Integrations
+    from app.crypto import decrypt_sensitive_data
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    hook = client.get(CONNECTIONS).json()["webhook"]
+    payload = {"revision": hook["revision"], "mode": hook["mode"], "enabled": False}
+    assert client.patch(HOOK, headers=headers, json=payload).status_code == 200
+    rows = asyncio.run(database.init_db())
+    saved = json.loads(decrypt_sensitive_data(rows["console.webhook"]))["data"]
+    assert saved["credential_from_env"] is True
+    assert saved["credential"] == ""
+    cfg = replace(config.settings, ssf_webhook_auth_mode="bearer", ssf_webhook_token="rotated" * 6)
+    restored = Integrations(None, cfg)
+    restored.restore(rows, deployment_login=False)
+    assert restored.webhook.credential == cfg.ssf_webhook_token
+    assert restored.webhook.mode == "bearer"
+    assert not restored.webhook.enabled
+
+
+def test_apple_grant_cannot_commit_after_session_revoked(settings_client, provider, monkeypatch):
+    import asyncio
+
+    from starlette.responses import Response
+
+    from app import database
+    from app.scim import token
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    redirect = client.post(CONNECT, headers=headers)
+    state = parse_qs(urlsplit(redirect.headers["location"]).query)["state"][0]
+    cookie = client.cookies.get(SESSION_COOKIE)
+    monkeypatch.setattr(token, "settings", database.settings)
+    original = token.write_apple_credentials
+
+    async def revoke(*args, **kwargs):
+        await original(*args, **kwargs)
+        client.app.state.admin_sessions.logout(Response(), cookie, "")
+
+    monkeypatch.setattr(token, "write_apple_credentials", revoke)
+
+    def apple_response(_request):
+        return httpx.Response(200, json={"access_token": "new-apple-grant", "expires_in": 3600})
+
+    # The OIDC fixture replaces AsyncClient; replace it again with Apple's isolated response.
+    original_client = httpx._client.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: original_client(transport=httpx.MockTransport(apple_response), **kw)
+    )
+    result = client.get(APPLE_CALLBACK, params={"state": state, "code": "apple-code"})
+    assert result.status_code == 401
+    assert asyncio.run(token.load_tokens()) is None

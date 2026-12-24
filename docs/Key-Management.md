@@ -5,8 +5,9 @@
 | Secret | Purpose | Stored |
 |---|---|---|
 | `SSF_MANAGEMENT_TOKEN` | Protects `/ssf/*`, `/apple-scim/status`, `/apple-scim/sync` | Env only |
-| `SSF_WEBHOOK_TOKEN` | Authentik webhook auth (bearer mode) | Env only |
-| `SSF_WEBHOOK_SECRET` | Authentik webhook auth (HMAC legacy) | Env only |
+| `SSF_WEBHOOK_TOKEN` | Authentik webhook auth (bearer mode) | Env or encrypted SQLite override |
+| `SSF_WEBHOOK_SECRET` | Authentik webhook auth (HMAC legacy) | Env or encrypted SQLite override |
+| `SSF_ADMIN_OIDC_CLIENT_SECRET` | Console OIDC client | Env or encrypted SQLite override |
 | `SSF_PII_PEPPER` | Log email pseudonymisation | Env only |
 | `SSF_TOKEN_ENCRYPTION_KEY` | Encrypt receiver tokens and queued signed SETs in SQLite | Env only |
 | RSA private key | Sign SET JWTs | `/app/keys/private.pem` |
@@ -31,8 +32,8 @@ openssl rand -hex 32
 
 ## At-rest encryption
 
-Receiver endpoint tokens and queued signed SET payloads in SQLite are
-Fernet-encrypted with prefix `fernet1:`.
+Receiver endpoint tokens, queued signed SET payloads, Apple grants and saved
+console credentials in SQLite use Fernet encryption with prefix `fernet1:`.
 
 | Key source | When |
 |---|---|
@@ -59,6 +60,11 @@ If startup logs show paused streams due to undecryptable tokens:
 2. `PATCH /ssf/streams` with the current `delivery.endpoint_url`, the new `delivery.endpoint_url_token`, and `status: enabled`.
 3. If the original encryption key is restored, call `POST /ssf/delivery/retry-blocked` to resume blocked SETs. Otherwise, review and discard unrecoverable items with `DELETE /ssf/delivery/blocked`.
 
+Saved OIDC and webhook overrides also depend on this key source. If the key
+changes, restore the previous key or use the [console recovery flags](Admin-OIDC.md#change-or-recover-sign-in)
+with known-good deployment credentials, save replacement settings, and remove
+the flags before restarting.
+
 Delivery is at-least-once: a crash after receiver acceptance but before the success record can cause a duplicate retry. Back up `stack.env` and `/app/data/ssf.db` together.
 
 ## `SSF_PII_PEPPER`
@@ -70,7 +76,7 @@ Optional. When unset, logs use a key derived from `SSF_MANAGEMENT_TOKEN` (startu
 ```text
 /volume/.../ssf-keys/     → private.pem, jwks.json
 /volume/.../ssf-data/     → ssf.db
-stack.env                 → all tokens (secure store, not in git)
+stack.env                → deployment secrets (secure store, not in git)
 ```
 
 Restore both volumes together when migrating hosts.
