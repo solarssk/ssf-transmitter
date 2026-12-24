@@ -163,9 +163,9 @@ async def queue_recovery(request: Request) -> dict[str, int]:
 @connections_router.patch(
     "/sync",
     responses={
-        401: {"description": "Session required or Apple authorization unavailable"},
+        401: {"description": "Session required"},
         403: {"description": "Administrator access and CSRF validation required"},
-        409: {"description": "Settings changed or Apple operation in progress"},
+        409: {"description": "Settings changed, Apple authorization unavailable or operation in progress"},
         413: {"description": "Request too large"},
         415: {"description": "Expected JSON"},
         422: {"description": "Invalid configuration"},
@@ -177,6 +177,8 @@ async def queue_recovery(request: Request) -> dict[str, int]:
 @limiter.limit("5/minute")
 async def manual_sync(request: Request) -> dict[str, Any]:
     actor, command = await _command(request, SyncCommand)
+    if cooldown := sync_retry_after():
+        raise HTTPException(429, "Apple rate limit cooldown", headers={"Retry-After": str(cooldown)})
     return await run_manual_sync(authority=AdminWrite(request, actor), expected_revision=int(command.revision))
 
 

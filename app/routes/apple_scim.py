@@ -38,7 +38,7 @@ from app.routes.root import wants_html
 from app.runtime_settings import InvalidStoredSettings, StaleRevision, directory_sync
 from app.scim.apple import AppleUserListError, sync_users
 from app.scim.authentik import get_users
-from app.scim.coordination import AppleScimBusy, scim_operation, sync_retry_after, sync_schedule, token_lock
+from app.scim.coordination import AppleScimBusy, scim_operation, sync_schedule, token_lock
 from app.scim.token import APPLE_TOKEN_URL, get_valid_access_token, load_tokens, save_tokens, valid_grant
 from app.security.http_logging import json_key_summary, response_metadata
 
@@ -378,8 +378,6 @@ async def sync() -> dict:
 async def run_manual_sync(*, authority: AdminWrite | None = None, expected_revision: int | None = None) -> dict:
     """Shared sync operation; console authorization is checked after claiming the gate."""
     _require_scim_configured()
-    if authority and (cooldown := sync_retry_after()):
-        raise HTTPException(429, "Apple rate limit cooldown", headers={"Retry-After": str(cooldown)})
 
     try:
         async with track_sync("manual") as run, directory_sync(expected_revision=expected_revision) as options:

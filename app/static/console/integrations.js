@@ -360,8 +360,10 @@ function updateSyncControls() {
   el("manual-sync").hidden = !ready;
   if (ready) {
     const busy = syncRunning || state.busy;
-    text("sync-availability", busy ? "Sync or authorization in progress." : state.retry_after ?
-      "Apple cooldown · " + state.retry_after + " s remaining. Refresh to check again." : "Ready to sync with saved settings.");
+    let availability = "Ready to sync with saved settings.";
+    if (busy) availability = "Sync or authorization in progress.";
+    else if (state.retry_after) availability = "Apple cooldown · " + state.retry_after + " s remaining. Refresh to check again.";
+    text("sync-availability", availability);
     el("manual-sync").disabled = busy || !!state.retry_after || !settings || dirty() || saving || loadingSettings || needsReload || !!unsaved.size || operating;
     if (el("authorize")) el("authorize").disabled = busy || dirty() || saving || loadingSettings || !settings || needsReload;
   }

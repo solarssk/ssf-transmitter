@@ -1074,7 +1074,8 @@ def test_console_queue_recovery(settings_client, provider):
         )
 
     reviewed = snapshot()
-    assert reviewed["pending"] == 1 and reviewed["blocked"] == 4
+    assert reviewed["pending"] == 1
+    assert reviewed["blocked"] == 4
     assert reviewed["reasons"] == {"key": 1, "invalid": 1, "receiver": 1, "other": 1}
     assert "private-" not in str(reviewed)
     assert action("discard_pending", confirm=False).status_code == 409
@@ -1161,6 +1162,7 @@ def test_console_recovery_permission_and_diagnostics(settings_client, provider, 
 
 
 def test_console_manual_sync(settings_client, provider, monkeypatch):
+    from app.routes import console
     from app.scim.apple import SyncResult
 
     client = settings_client
@@ -1175,16 +1177,18 @@ def test_console_manual_sync(settings_client, provider, monkeypatch):
     revision = str(client.get(SETTINGS_URL).json()["revision"])
     assert client.patch(url, headers=headers, json={"revision": "999"}).status_code == 409
     token.assert_not_called()
-    monkeypatch.setattr(apple_scim, "sync_retry_after", lambda: 60)
+    monkeypatch.setattr(console, "sync_retry_after", lambda: 60)
     response = client.patch(url, headers=headers, json={"revision": revision})
-    assert response.status_code == 429 and response.headers["Retry-After"] == "60"
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "60"
     token.assert_not_called()
-    monkeypatch.setattr(apple_scim, "sync_retry_after", lambda: 0)
+    monkeypatch.setattr(console, "sync_retry_after", lambda: 0)
     token.return_value = None
     assert client.patch(url, headers=headers, json={"revision": revision}).status_code == 409
     token.return_value = "private-access-token"
     response = client.patch(url, headers=headers, json={"revision": revision})
-    assert response.status_code == 200 and response.json()["created"] == 1
+    assert response.status_code == 200
+    assert response.json()["created"] == 1
     assert "private-" not in response.text
     reconcile.assert_awaited_once_with("private-access-token", [{"userName": "private-user@example.test"}])
     history = client.get(CONSOLE + "/overview").json()["syncs"]
