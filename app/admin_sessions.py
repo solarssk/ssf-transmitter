@@ -7,6 +7,7 @@ import hmac
 import secrets
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -222,17 +223,17 @@ class AdminWrite:
             # SQLite executes commit in a worker thread. Once submitted, finish it
             # and publish the live policy even if the HTTP task is cancelled.
             task = asyncio.create_task(db.commit())
-            cancelled = False
-            while not task.done():
-                try:
-                    await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    cancelled = True
-            task.result()
-            if publish is not None:
-                publish()
-            if cancelled:
-                raise asyncio.CancelledError
+            try:
+                await asyncio.shield(task)
+            finally:
+                # The original cancellation propagates after cleanup. Delay
+                # subsequent cancellations until the worker has finished too.
+                while not task.done():
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.wait({task})
+                task.result()
+                if publish is not None:
+                    publish()
 
 
 def require_session(request: Request) -> Session:

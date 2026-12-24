@@ -226,6 +226,9 @@ async def test_commit_and_publish_complete_despite_request_cancellation(store):
     task.cancel()
     await asyncio.sleep(0)
     assert store.mutation_lock.locked()
+    task.cancel()
+    await asyncio.sleep(0)
+    assert store.mutation_lock.locked()
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -246,6 +249,7 @@ def test_commit_authority_denies_viewer_or_expired_trial(store, groups, deadline
             "app": SimpleNamespace(state=SimpleNamespace(admin_sessions=store)),
         }
     )
+    authority = auth.AdminWrite(request, actor, deadline=deadline)
     with pytest.raises(HTTPException) as exc:
-        auth.AdminWrite(request, actor, deadline=deadline).check()
+        authority.check()
     assert exc.value.status_code == 403

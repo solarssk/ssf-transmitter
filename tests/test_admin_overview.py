@@ -98,7 +98,8 @@ async def test_reauthorization_does_not_inherit_the_last_success(scim_settings_d
     await _record_sync("manual", old)
     pending = await read_overview(scim_enabled=True)
     assert pending.apple_grant_stored
-    assert pending.last_sync is None and pending.last_complete_at is None
+    assert pending.last_sync is None
+    assert pending.last_complete_at is None
     assert len(pending.syncs) == 2
 
     current = SyncRun()

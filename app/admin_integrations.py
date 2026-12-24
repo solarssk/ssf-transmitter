@@ -23,6 +23,8 @@ from app.crypto import decrypt_sensitive_data, encrypt_sensitive_data
 from app.models import LoginCommand, WebhookCommand
 
 logger = logging.getLogger(__name__)
+_OIDC_RECORD = "console.oidc"
+_WEBHOOK_RECORD = "console.webhook"
 
 
 @dataclass(frozen=True, repr=False)
@@ -90,9 +92,9 @@ class Integrations:
 
     def restore(self, rows: dict[str, str], *, deployment_login: bool, deployment_webhook: bool = False) -> None:
         for key, ciphertext in rows.items():
-            if key == "console.oidc" and (deployment_login or self.provider is None):
+            if key == _OIDC_RECORD and (deployment_login or self.provider is None):
                 continue
-            if key == "console.webhook" and deployment_webhook:
+            if key == _WEBHOOK_RECORD and deployment_webhook:
                 continue
             try:
                 self._restore_record(key, ciphertext)
@@ -104,9 +106,9 @@ class Integrations:
         if key != record["key"]:
             raise ValueError
         data = record["data"]
-        if key == "console.webhook":
+        if key == _WEBHOOK_RECORD:
             self._restore_webhook(Webhook(**data))
-        elif key == "console.oidc" and self.provider:
+        elif key == _OIDC_RECORD and self.provider:
             self.provider = proposed_provider(
                 self.provider,
                 LoginCommand(
@@ -121,13 +123,13 @@ class Integrations:
             raise ValueError
 
     def _quarantine(self, key: str) -> None:
-        if key == "console.webhook":
+        if key == _WEBHOOK_RECORD:
             self.webhook = replace(Webhook.initial(self.cfg), enabled=False)
             self.overridden = True
             logger.warning(
                 "Cannot load encrypted webhook settings; intake paused. Restore the key or use ENV recovery."
             )
-        elif key == "console.oidc":
+        elif key == _OIDC_RECORD:
             self.provider = None
             logger.warning(
                 "Cannot load encrypted OIDC settings; console sign-in disabled. Restore the key or use ENV recovery."
