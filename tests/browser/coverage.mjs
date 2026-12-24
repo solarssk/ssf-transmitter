@@ -357,10 +357,11 @@ try{
   await collect();
   // Verify keyboard traversal and real (nonce-protected) layout at both widths
   // with a long issuer, blocked deliveries and a real simulated HTTP 401.
-  const keyCodes={Tab:9,Enter:13,Escape:27,Home:36,End:35,ArrowLeft:37,ArrowRight:39};
+  const keyCodes={Tab:9,Space:32,Escape:27,Home:36,End:35,ArrowLeft:37,ArrowRight:39};
   const key=async name=>{
-    const params={key:name,code:name,windowsVirtualKeyCode:keyCodes[name]};
-    await call("Input.dispatchKeyEvent",{type:"rawKeyDown",...params});
+    const params={key:name==="Space"?" ":name,code:name,windowsVirtualKeyCode:keyCodes[name]};
+    const down=name==="Space"?{type:"keyDown",text:" ",unmodifiedText:" "}:{type:"rawKeyDown"};
+    await call("Input.dispatchKeyEvent",{...down,...params});
     await call("Input.dispatchKeyEvent",{type:"keyUp",...params});
   };
   const focusByTab=async id=>{
@@ -419,7 +420,8 @@ try{
       await key("End");await focusedTab("access");
       await key("ArrowLeft");await focusedTab("directory");
       await key("ArrowLeft");await focusedTab("deliveries");
-      await focusByTab("retry-blocked");await key("Enter");await wait(element("review")+".open");
+      await wait("!"+element("retry-blocked")+".disabled");
+      await focusByTab("retry-blocked");await key("Space");await wait(element("review")+".open");
       await layout(width,label+" recovery confirmation");
       await key("Escape");await wait("!"+element("review")+".open");
       assert.equal(await js("document.activeElement.id"),"retry-blocked","Dialog must restore focus");
