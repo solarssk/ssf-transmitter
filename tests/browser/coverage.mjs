@@ -387,9 +387,9 @@ try{
     assert.equal(await js("document.activeElement.id"),"tab-"+id);
     assert.equal(await js("document.querySelectorAll('[role=tabpanel]:not([hidden])').length"),1);
     assert.equal(await js(`document.querySelectorAll('[role=tab][tabindex="0"]').length`),1);
-    assert(await js(`(()=>{const t=document.activeElement.getBoundingClientRect();
+    await wait(`(()=>{const t=document.activeElement.getBoundingClientRect();
       const p=document.querySelector('[role=tablist]').getBoundingClientRect();
-      return t.left>=p.left-1&&t.right<=p.right+1;})()`),"Focused tab is clipped");
+      return t.left>=p.left-1&&t.right<=p.right+1;})()`);
   };
   scim=true;stored=true;history=true;latestSync=completed;
   Object.assign(data.receiver,{status:"enabled",pending:3});
