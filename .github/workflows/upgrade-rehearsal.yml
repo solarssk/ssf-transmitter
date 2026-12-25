@@ -7,6 +7,11 @@ on:
       - 'scripts/check-upgrade.sh'
       - 'tests_e2e/upgrade_fixture.py'
   workflow_dispatch:
+    inputs:
+      candidate_image:
+        description: Immutable Docker Hub candidate reference (docker.io/solarssk/ssf-transmitter@sha256:...)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -24,15 +29,66 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    env:
+      ARCH: ${{ matrix.arch }}
+      OLD_IMAGE: docker.io/solarssk/ssf-transmitter@sha256:c2e24bb8ca9242f85ea080dc6fa9768fe61b9e716c1f1e03964eaac7ac95680a
+      CANDIDATE_IMAGE: ${{ inputs.candidate_image || 'docker.io/solarssk/ssf-transmitter@sha256:4ace666d2dc5a0bd8f6b36b85841763c78e82077b0cd924bc14a9eaec01df4b9' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # Explicitly test the previously published v0.6.1 and the verified beta
-      # from #283. Update these pins for the next release candidate.
+      # The script validates the repository, immutable digests and native
+      # architecture before pulling either image.
       - name: Rehearse stopped backup, upgrade and rollback
-        env:
-          ARCH: ${{ matrix.arch }}
-          OLD_IMAGE: docker.io/solarssk/ssf-transmitter@sha256:c2e24bb8ca9242f85ea080dc6fa9768fe61b9e716c1f1e03964eaac7ac95680a
-          CANDIDATE_IMAGE: docker.io/solarssk/ssf-transmitter@sha256:8d3484570ea6dc5db94a453c235e6dfcfdbf104eabb74ae5cb4870516049333b
         run: bash scripts/check-upgrade.sh "$OLD_IMAGE" "$CANDIDATE_IMAGE" "$ARCH"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.11.26"
+          enable-cache: false
+      - name: Install test dependencies (hash-locked)
+        run: |
+          uv export --locked --no-dev --extra test --no-emit-project -o /tmp/requirements-test.txt
+          pip install --no-cache-dir --only-binary :all: --require-hashes -r /tmp/requirements-test.txt
+
+      # Run the existing HTTP suite against the already-pulled immutable
+      # candidate on a fresh instance, not the migrated fixture or a rebuild.
+      - name: Start published candidate for HTTP E2E
+        run: |
+          set -euo pipefail
+          docker run -d --pull never --name candidate-e2e -p 127.0.0.1:18000:8000 \
+            -e SSF_CONTAINER_PORT=8000 \
+            -e SSF_ISSUER=https://ssf.release-smoke.invalid \
+            -e SSF_BASE_URL=https://ssf.release-smoke.invalid \
+            -e SSF_WEBHOOK_AUTH_MODE=bearer \
+            -e SSF_WEBHOOK_TOKEN=ci-smoke-test-webhook-token-000000 \
+            -e SSF_MANAGEMENT_TOKEN=ci-smoke-test-mgmt-token-0000000 \
+            "$CANDIDATE_IMAGE"
+          ok=""
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18000/jwks.json > /dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          [ -n "$ok" ] || { docker logs candidate-e2e; exit 1; }
+
+      - name: Run HTTP E2E on published candidate
+        env:
+          E2E_BASE_URL: http://127.0.0.1:18000
+        run: pytest tests_e2e/ -v --no-cov
+
+      - name: Verify published candidate graceful shutdown
+        run: |
+          set -euo pipefail
+          docker stop --time 10 candidate-e2e
+          [[ "$(docker inspect --format '{{.State.ExitCode}}' candidate-e2e)" == "0" ]]
+          docker logs candidate-e2e 2>&1 | grep -F 'SSF delivery outbox worker stopped'
+
+      - name: Remove disposable E2E container
+        if: always()
+        run: |
+          if docker container inspect candidate-e2e > /dev/null 2>&1; then
+            docker rm -f -v candidate-e2e
+          fi
