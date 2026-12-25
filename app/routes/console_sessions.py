@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
 
 import aiosqlite
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -18,12 +17,6 @@ from app.runtime_settings import actor_digest, audit_change
 
 logger = logging.getLogger(__name__)
 sessions_router = APIRouter()
-_DENIED: dict[int | str, dict[str, Any]] = {
-    401: {"description": "Console sign-in required"},
-    403: {"description": "Administrator access and CSRF validation required"},
-    429: {"description": "Rate limit exceeded"},
-}
-_UNAVAILABLE: dict[int | str, dict[str, Any]] = {503: {"description": "Service or configuration unavailable"}}
 
 
 class SessionEntry(BaseModel):
@@ -84,7 +77,14 @@ async def _end(request: Request, actor: Session, targets: list[Session], action:
         raise HTTPException(503, "Unable to end sessions") from None
 
 
-@sessions_router.get("/sessions", responses=_DENIED)
+@sessions_router.get(
+    "/sessions",
+    responses={
+        401: {"description": "Console sign-in required"},
+        403: {"description": "Administrator access required"},
+        429: {"description": "Rate limit exceeded"},
+    },
+)
 @limiter.limit("30/minute")
 async def list_sessions(request: Request) -> SessionList:
     caller = _require_admin(request)
@@ -113,10 +113,13 @@ async def list_sessions(request: Request) -> SessionList:
     status_code=204,
     response_class=Response,
     responses={
-        **_DENIED,
-        **_UNAVAILABLE,
+        401: {"description": "Console sign-in required"},
+        403: {"description": "Administrator access and CSRF validation required"},
         404: {"description": "No such live session"},
         409: {"description": "The caller's own session ends with sign-out"},
+        413: {"description": "Request too large"},
+        429: {"description": "Rate limit exceeded"},
+        503: {"description": "Service or configuration unavailable"},
     },
 )
 # The default bucket is per URL, which here would give every handle its own allowance.
@@ -133,7 +136,16 @@ async def end_session(request: Request, handle: str) -> Response:
     return Response(status_code=204)
 
 
-@sessions_router.post("/sessions/end-others", responses={**_DENIED, **_UNAVAILABLE})
+@sessions_router.post(
+    "/sessions/end-others",
+    responses={
+        401: {"description": "Console sign-in required"},
+        403: {"description": "Administrator access and CSRF validation required"},
+        413: {"description": "Request too large"},
+        429: {"description": "Rate limit exceeded"},
+        503: {"description": "Service or configuration unavailable"},
+    },
+)
 @limiter.limit("5/minute")
 async def end_other_sessions(request: Request) -> dict[str, int]:
     actor = await require_write(request)
@@ -144,7 +156,15 @@ async def end_other_sessions(request: Request) -> dict[str, int]:
     return {"ended": len(targets)}
 
 
-@sessions_router.get("/sign-ins", responses={**_DENIED, **_UNAVAILABLE})
+@sessions_router.get(
+    "/sign-ins",
+    responses={
+        401: {"description": "Console sign-in required"},
+        403: {"description": "Administrator access required"},
+        429: {"description": "Rate limit exceeded"},
+        503: {"description": "Service or configuration unavailable"},
+    },
+)
 @limiter.limit("30/minute")
 async def sign_in_history(request: Request) -> SignInHistory:
     you = actor_digest(_require_admin(request).subject)
