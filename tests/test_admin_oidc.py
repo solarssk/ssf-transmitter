@@ -1642,6 +1642,23 @@ def test_testing_new_sign_in_settings_is_not_a_sign_in(settings_client, provider
     assert _rows("SELECT result FROM console_sign_ins") == [("signed_in",)]
 
 
+def test_signing_out_a_session_that_just_ended_adds_no_entry(settings_client, provider, monkeypatch):
+    from app.routes import admin as console_routes
+
+    operator, headers = _operator(settings_client, provider, "operator")
+    check = console_routes.require_write
+
+    async def ended_after_the_check(request, **kwargs):
+        session = await check(request, **kwargs)
+        # An administrator ends the session before the sign-out takes the lock.
+        request.app.state.admin_sessions.end({session.handle})
+        return session
+
+    monkeypatch.setattr(console_routes, "require_write", ended_after_the_check)
+    assert operator.post(LOGOUT, headers=headers).status_code == 303
+    assert _rows("SELECT result FROM console_sign_ins") == [("signed_in",)]
+
+
 def test_unavailable_history_does_not_block_sign_in_or_out(settings_client, provider, caplog):
     admin, headers = _operator(settings_client, provider, "private-admin")
     _rows("DROP TABLE console_sign_ins")
