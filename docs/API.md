@@ -89,7 +89,7 @@ Registers an SSF push stream. The receiver calls this to configure where SETs ar
 | Field | Required | Notes |
 |---|---|---|
 | `delivery.endpoint_url` | Yes | HTTPS URL where SETs will be pushed |
-| `delivery.endpoint_url_token` | If required by receiver | Bearer token sent in `Authorization` header of each SET push |
+| `delivery.endpoint_url_token` | If required by receiver | Bearer token sent in `Authorization` header of each SET push. Printable ASCII without leading or trailing whitespace, otherwise `422` |
 | `aud` | Yes | Audience claim in SET JWTs |
 | `events_requested` | No | List of event URIs the receiver wants. Empty means all supported events |
 

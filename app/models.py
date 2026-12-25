@@ -84,6 +84,17 @@ def _validate_event_uris(uris: list[str]) -> list[str]:
     return list(dict.fromkeys(canonicalize_event_uri(uri) for uri in uris))
 
 
+def is_valid_receiver_token(token: str) -> bool:
+    """Whether *token* can be sent in ``Authorization: Bearer``. Shared with the console.
+
+    Some values refused here fail only when the HTTP client sends them, in an error that quotes the header.
+    """
+    return token.isascii() and token.isprintable() and token.strip() == token
+
+
+_UNSENDABLE_MESSAGE = "Receiver token must be printable ASCII without leading or trailing whitespace"
+
+
 # ---------------------------------------------------------------------------
 # Nested models
 # ---------------------------------------------------------------------------
@@ -98,6 +109,21 @@ class DeliveryConfig(BaseModel):
     method: str | None = None
     endpoint_url_token: str | None = None
     authorization_header: str | None = None
+
+    @field_validator("endpoint_url_token")
+    @classmethod
+    def _validate_token(cls, v: str | None) -> str | None:
+        if v is not None and not is_valid_receiver_token(v):
+            raise ValueError(_UNSENDABLE_MESSAGE)
+        return v
+
+    @field_validator("authorization_header")
+    @classmethod
+    def _validate_authorization_header(cls, v: str | None) -> str | None:
+        # Check what the database will store: the value without its "Bearer " prefix.
+        if v is not None and not is_valid_receiver_token(v.removeprefix("Bearer ")):
+            raise ValueError(_UNSENDABLE_MESSAGE)
+        return v
 
     @field_validator("method")
     @classmethod

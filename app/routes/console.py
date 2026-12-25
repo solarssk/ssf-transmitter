@@ -36,6 +36,7 @@ from app.models import (
     ReceiverCommand,
     SyncCommand,
     WebhookCommand,
+    is_valid_receiver_token,
 )
 from app.rate_limit import limiter
 from app.routes import streams, webhook
@@ -197,7 +198,7 @@ def _candidate(current: database.Stream | None, body: ReceiverCommand) -> databa
     token = body.token.get_secret_value() if body.token else ""
     if not token and current and body.endpoint and body.endpoint != current.endpoint_url:
         raise ValueError
-    if token and (not token.isascii() or not token.isprintable() or token.strip() != token):
+    if not is_valid_receiver_token(token):
         raise ValueError
     if (
         not body.audience

@@ -253,8 +253,11 @@ def test_reject_enable_with_undecryptable_token_and_empty_replacement(client: Te
     assert paused.status_code == 200
 
     rejected = client.patch("/ssf/streams", json=payload, headers=MGMT_HEADERS)
-    assert rejected.status_code == 400
-    assert "cannot be decrypted" in rejected.json()["detail"]
+    if any(value != value.strip() for value in payload["delivery"].values()):
+        assert rejected.status_code == 422  # whitespace-only credentials fail request validation
+    else:
+        assert rejected.status_code == 400
+        assert "cannot be decrypted" in rejected.json()["detail"]
 
 
 def test_enable_with_undecryptable_token_when_replacement_supplied(client: TestClient, monkeypatch):
