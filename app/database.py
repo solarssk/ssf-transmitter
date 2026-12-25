@@ -64,9 +64,25 @@ def stream_operation_lock() -> asyncio.Lock:
     return _stream_write_lock
 
 
+def effective_events(events_requested: list[str]) -> list[str]:
+    """An empty legacy filter selects all. Unknown-only requests select none."""
+    if not events_requested:
+        return sorted(SUPPORTED_EVENT_URIS)
+    return [uri for uri in events_requested if uri in SUPPORTED_EVENT_URIS]
+
+
+def queue_target(aud: str, endpoint_url: str, events_requested: list[str]) -> tuple[str, str, frozenset[str]]:
+    """Identify what a queued SET is bound to: its audience, endpoint URL and effective filter.
+
+    The receiver token is deliberately left out. It is a credential that the signed
+    SET does not contain, so pending deliveries survive a token replacement.
+    """
+    return aud, endpoint_url, frozenset(effective_events(events_requested))
+
+
 @dataclass(frozen=True)
 class Stream:
-    """An active or paused SSF push stream stored in SQLite."""
+    """An SSF push stream stored in SQLite."""
 
     stream_id: str
     aud: str
@@ -78,10 +94,18 @@ class Stream:
 
     @property
     def events_delivered(self) -> list[str]:
-        """An empty legacy filter selects all. Unknown-only requests select none."""
-        if not self.events_requested:
-            return sorted(SUPPORTED_EVENT_URIS)
-        return [uri for uri in self.events_requested if uri in SUPPORTED_EVENT_URIS]
+        """Event types this stream delivers."""
+        return effective_events(self.events_requested)
+
+    @property
+    def queue_target(self) -> tuple[str, str, frozenset[str]]:
+        """What pending deliveries for this stream must still match."""
+        return queue_target(self.aud, self.endpoint_url, self.events_requested)
+
+    @property
+    def accepts_events(self) -> bool:
+        """SSF 1.0 §8.1.2.1: a paused stream holds events for later, a disabled one does not."""
+        return self.status in ("enabled", "paused")
 
 
 @dataclass(frozen=True)
@@ -454,12 +478,13 @@ async def get_stream_by_id(stream_id: str) -> Stream | None:
 
 
 async def _update_pending_deliveries(
-    db: aiosqlite.Connection, stream: Stream, status: str, delivery_configuration_changed: bool
+    db: aiosqlite.Connection, stream: Stream, status: str, *, target_changed: bool, token_changed: bool
 ) -> None:
-    """Apply queue changes in the stream transaction. Pausing alone preserves pending SETs."""
-    if delivery_configuration_changed or status == "disabled":
+    """Apply queue changes in the stream transaction. Pausing or replacing the token preserves pending SETs."""
+    if target_changed or status == "disabled":
         await db.execute("DELETE FROM set_outbox WHERE stream_id = ? AND status = 'pending'", (stream.stream_id,))
-    elif status == "enabled" and stream.status != "enabled":
+    elif token_changed or (status == "enabled" and stream.status != "enabled"):
+        # Retry now: waiting out a backoff earned with the old token or before a resume has no point.
         await db.execute(
             "UPDATE set_outbox SET next_attempt_at = 0 WHERE stream_id = ? AND status = 'pending'",
             (stream.stream_id,),
@@ -502,13 +527,13 @@ async def update_stream(
                 "Receiver endpoint token cannot be decrypted — supply delivery.endpoint_url_token before enabling"
             )
 
-        delivery_configuration_changed = (
-            aud != stream.aud
-            or endpoint_url != stream.endpoint_url
-            or runtime_endpoint_token != stream.endpoint_token
-            or events_requested != stream.events_requested
+        await _update_pending_deliveries(
+            db,
+            stream,
+            status,
+            target_changed=queue_target(aud, endpoint_url, events_requested) != stream.queue_target,
+            token_changed=runtime_endpoint_token != stream.endpoint_token,
         )
-        await _update_pending_deliveries(db, stream, status, delivery_configuration_changed)
 
         await db.execute(
             """
@@ -563,7 +588,7 @@ async def delete_stream_by_id(stream_id: str, *, edit: ConsoleEdit | None = None
 
 
 async def enqueue_outbox(deliveries: list[tuple[Stream, dict[str, Any]]]) -> int:
-    """Atomically persist encrypted deliveries if each stream is still unchanged and enabled."""
+    """Atomically persist encrypted deliveries if each stream is unchanged and still accepts events."""
     if not deliveries:
         return 0
     now = int(time.time())
@@ -576,7 +601,7 @@ async def enqueue_outbox(deliveries: list[tuple[Stream, dict[str, Any]]]) -> int
             if row is None:
                 raise StreamChangedError("Stream no longer exists")
             current = _row_to_stream(row)
-            if current != stream or current.status != "enabled":
+            if current != stream or not current.accepts_events:
                 raise StreamChangedError("Stream changed before delivery could be queued")
 
         cursor = await db.execute("SELECT COUNT(*) FROM set_outbox")

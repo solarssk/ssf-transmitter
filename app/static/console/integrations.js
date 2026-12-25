@@ -236,16 +236,21 @@ for (const key of sections) {
   };
 }
 function receiverAction(action, values = {}) {
-  const {pending,host,revision} = connections.receiver;
+  const {pending,host,revision,audience,events} = connections.receiver;
   const actionName = {register:"Register",edit:"Save changes",pause:"Pause",resume:"Resume",delete:"Delete"}[action];
-  const warnings = {pause:"Pending events stay queued.",resume:"Verification runs before delivery resumes.",
+  const warnings = {pause:"Pending events stay queued, and new events queue until you resume.",resume:"Verification runs before delivery resumes.",
     register:"A signed verification SET will be sent.",edit:"Changes apply only after the receiver accepts a verification SET.",
     delete:"This permanently removes the stream."};
-  const risk = pending && ["edit","delete","register"].includes(action);
+  // A new token keeps the queue. The server decides whether a re-entered URL differs from the saved one.
+  const retargets = action === "edit" && (!!values.endpoint || values.audience !== audience ||
+    values.events.length !== events.length || values.events.some(uri => !events.includes(uri)));
+  let queued = "";
+  if (pending && (retargets || action === "register" || action === "delete")) queued = " This may discard " + pending + " pending deliveries.";
+  else if (pending && action === "edit") queued = " " + pending + " pending deliveries stay queued.";
   const lines = [values.endpoint ? new URL(values.endpoint).hostname : host];
   if (values.events) lines.push(values.events.length + " event types selected");
   const messages = {delete:"Stream deleted.",pause:"Stream paused."};
-  confirmAction(actionName + "?", lines, warnings[action] + (risk ? " This may discard " + pending + " pending deliveries." : ""),
+  confirmAction(actionName + "?", lines, warnings[action] + queued,
     actionName, () => operate("receiver", {action,...values,pending,confirm:true},
       messages[action] || "Receiver verified · HTTP 202. Changes saved.", "receiver", revision));
 }

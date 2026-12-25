@@ -8,10 +8,11 @@ import pytest
 
 import app.crypto as crypto
 import app.database as database
-from app import history
+from app import history, startup
 from app.database import Stream, StreamChangedError
 from app.events import outbox
 from app.events.mapper import CREDENTIAL_CHANGE, SESSION_REVOKED, MappedEvent
+from app.models import SUPPORTED_EVENT_URIS
 
 
 def test_sensitive_data_encryption_fails_closed_for_wrong_key(monkeypatch):
@@ -161,13 +162,13 @@ async def test_old_failed_delivery_keeps_retrying(queued_stream, monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("reason", ["paused", "filtered"])
+@pytest.mark.parametrize("reason", ["disabled", "filtered"])
 async def test_enqueue_skips_disabled_streams_and_filtered_events(queued_stream, monkeypatch, reason):
     """Events outside the active stream's filter are neither signed nor queued."""
     _, stream = queued_stream
     candidate = (
-        replace(stream, status="paused")
-        if reason == "paused"
+        replace(stream, status="disabled")
+        if reason == "disabled"
         else replace(stream, events_requested=[CREDENTIAL_CHANGE])
     )
     monkeypatch.setattr(outbox, "sign_set", lambda **kwargs: pytest.fail("unexpected signing"))
@@ -207,7 +208,16 @@ async def test_malformed_encrypted_delivery_is_blocked_without_sending(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("mutation", ["DELETE FROM streams", "UPDATE streams SET aud = 'changed'"])
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "DELETE FROM streams",
+        "UPDATE streams SET aud = 'changed'",
+        "UPDATE streams SET endpoint_url = 'https://other.example.test/events'",
+        "UPDATE streams SET events_requested = "
+        """'["https://schemas.openid.net/secevent/caep/event-type/credential-change"]'""",
+    ],
+)
 async def test_outbox_discards_stale_delivery_without_sending(queued_stream, monkeypatch, mutation):
     """A missing or mismatched stream cannot receive an old queued SET."""
     db_path, stream = queued_stream
@@ -488,6 +498,164 @@ async def test_paused_stream_holds_queue_and_resume_makes_it_due(queued_stream, 
 
 
 @pytest.mark.anyio
+async def test_paused_stream_queues_new_events_and_sends_them_oldest_first_after_resume(queued_stream, monkeypatch):
+    signed = iter(["first-set", "second-set"])
+    monkeypatch.setattr(outbox, "sign_set", lambda **kwargs: next(signed))
+    paused = await database.update_stream({"status": "paused"})
+    assert paused is not None
+    assert await _enqueue(paused) == 1
+    assert await _enqueue(paused) == 1
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(outbox, "push_signed_set", push)
+
+    await outbox.deliver_pending()
+    await outbox.deliver_pending()
+    push.assert_not_awaited()
+    assert (await database.get_outbox_status())["pending"] == 2
+
+    await database.update_stream({"status": "enabled"})
+    await outbox.deliver_pending()
+    assert [call.args[1] for call in push.await_args_list] == ["first-set", "second-set"]
+    assert (await database.get_outbox_status())["stored"] == 0
+
+
+@pytest.mark.anyio
+async def test_resume_in_the_middle_of_a_batch_cannot_reorder_held_events(queued_stream, monkeypatch):
+    db_path, stream = queued_stream
+    signed = iter(["first-set", "second-set"])
+    monkeypatch.setattr(outbox, "sign_set", lambda **kwargs: next(signed))
+    await _enqueue(stream)
+    await _enqueue(stream)
+    await database.update_stream({"status": "paused"})
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(outbox, "push_signed_set", push)
+    read_stream = outbox.get_stream_by_id
+
+    async def resume_after_reading(stream_id):
+        paused = await read_stream(stream_id)
+        async with aiosqlite.connect(db_path) as db:
+            await db.execute("UPDATE streams SET status = 'enabled'")
+            await db.commit()
+        return paused
+
+    monkeypatch.setattr(outbox, "get_stream_by_id", resume_after_reading)
+    await outbox.deliver_pending()
+    push.assert_not_awaited()
+
+    monkeypatch.setattr(outbox, "get_stream_by_id", read_stream)
+    await outbox.deliver_pending()
+    assert [call.args[1] for call in push.await_args_list] == ["first-set", "second-set"]
+
+
+@pytest.mark.anyio
+async def test_replaced_receiver_token_sends_the_set_that_was_refused(queued_stream, monkeypatch):
+    """A 401 is fixed by a new token; the refused SET must still be there to send with it."""
+    import httpx
+
+    from app.events import pusher
+
+    _, stream = queued_stream
+    await _enqueue(stream)
+    requests = []
+
+    def receiver(request):
+        requests.append((request.headers["Authorization"], request.content))
+        return httpx.Response(202 if request.headers["Authorization"] == "Bearer new-token" else 401)
+
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(receiver)
+    monkeypatch.setattr(pusher.httpx, "AsyncClient", lambda **kw: client(transport=transport, **kw))
+
+    await outbox.deliver_pending()
+    assert (await database.get_outbox_status())["pending"] == 1
+    await database.update_stream({"delivery": {"endpoint_url_token": "new-token"}})
+    await outbox.deliver_pending()
+
+    assert requests == [
+        ("Bearer receiver-secret-token", b"signed-set-token"),
+        ("Bearer new-token", b"signed-set-token"),
+    ]
+    assert (await database.get_outbox_status())["stored"] == 0
+
+
+@pytest.mark.anyio
+async def test_blocked_delivery_can_be_retried_with_a_replaced_receiver_token(queued_stream, monkeypatch):
+    _, stream = queued_stream
+    await _enqueue(stream)
+    push = AsyncMock(side_effect=[outbox.ReceiverRejectedSET("authentication_failed"), True])
+    monkeypatch.setattr(outbox, "push_signed_set", push)
+    await outbox.deliver_pending()
+
+    await database.update_stream({"delivery": {"endpoint_url_token": "new-token"}})
+    assert (await database.get_outbox_status())["blocked"] == 1
+    assert await database.requeue_blocked_outbox() == 1
+    await outbox.deliver_pending()
+
+    assert push.await_args.args[0].endpoint_token == "new-token"
+    assert (await database.get_outbox_status())["stored"] == 0
+
+
+@pytest.mark.anyio
+async def test_events_queued_during_key_quarantine_are_sent_with_the_new_token(queued_stream, monkeypatch):
+    """A key change leaves the stored token unreadable and startup pauses the stream."""
+    db_path, stream = queued_stream
+    monkeypatch.setattr(startup, "settings", replace(startup.settings, database_path=str(db_path)))
+    monkeypatch.setattr(crypto, "settings", replace(crypto.settings, ssf_token_encryption_key="replacement-key"))
+    startup.quarantine_undecryptable_receiver_tokens()
+    quarantined = await database.get_stream_by_id(stream.stream_id)
+    assert (quarantined.status, quarantined.endpoint_token) == ("paused", "")
+    assert await _enqueue(quarantined) == 1
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(outbox, "push_signed_set", push)
+    await outbox.deliver_pending()
+    push.assert_not_awaited()
+
+    await database.update_stream({"status": "enabled", "delivery": {"endpoint_url_token": "new-token"}})
+    await outbox.deliver_pending()
+
+    assert push.await_args.args[0].endpoint_token == "new-token"
+    assert (await database.get_outbox_status())["stored"] == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", ["enabled", "paused"])
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"aud": "new-audience"},
+        {"delivery": {"endpoint_url": "https://other.example.test/events"}},
+        {"events_requested": [CREDENTIAL_CHANGE]},
+        {"aud": "new-audience", "delivery": {"endpoint_url_token": "new-token"}},
+    ],
+)
+async def test_retargeting_the_stream_cancels_pending_delivery(queued_stream, monkeypatch, status, patch):
+    _, stream = queued_stream
+    await _enqueue(stream)
+    push = AsyncMock()
+    monkeypatch.setattr(outbox, "push_signed_set", push)
+
+    assert await database.update_stream({"status": status, **patch}) is not None
+
+    assert (await database.get_outbox_status())["stored"] == 0
+    await outbox.deliver_pending()
+    push.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_spelling_out_the_same_event_filter_keeps_pending_delivery(queued_stream, monkeypatch):
+    _, stream = queued_stream
+    assert stream.events_requested == []
+    await _enqueue(stream)
+
+    await database.update_stream({"events_requested": sorted(SUPPORTED_EVENT_URIS, reverse=True)})
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(outbox, "push_signed_set", push)
+    await outbox.deliver_pending()
+
+    push.assert_awaited_once()
+
+
+@pytest.mark.anyio
 async def test_stream_configuration_change_cancels_pending_delivery(queued_stream):
     _, stream = queued_stream
     await _enqueue(stream)
@@ -549,9 +717,13 @@ async def test_missing_aggregate_result_fails_explicitly(queued_stream, monkeypa
 
 
 @pytest.mark.anyio
-async def test_full_queue_rejects_new_delivery_without_discarding_existing_item(queued_stream, monkeypatch):
-    _, stream = queued_stream
+@pytest.mark.parametrize("stream_status", ["enabled", "paused"])
+async def test_full_queue_rejects_new_delivery_without_discarding_existing_item(
+    queued_stream, monkeypatch, stream_status
+):
     monkeypatch.setattr(database, "MAX_OUTBOX_ITEMS", 1)
+    stream = await database.update_stream({"status": stream_status})
+    assert stream is not None
 
     assert await _enqueue(stream) == 1
     with pytest.raises(database.OutboxFullError):

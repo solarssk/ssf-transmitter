@@ -106,14 +106,16 @@ a tab. On narrow screens the tab strip scrolls to keep the focused tab visible.
 ### Manage the receiver
 
 Open **SSF stream**. **Send test SET** sends a real signed verification to the
-saved receiver, even when paused. **Pause** preserves queued deliveries.
-Events received while paused are not queued for this stream. **Resume** verifies
-the receiver before enabling delivery. Leave the URL and token fields empty
-to preserve them. Replacing the destination requires a new token.
+saved receiver, even when paused. **Pause** preserves queued deliveries, and
+events received while paused are queued too. **Resume** verifies the receiver
+before enabling delivery and sending the backlog. Leave the URL and token fields
+empty to preserve them. Replacing the destination requires a new token.
 
-Changing the audience, destination, credentials or subscriptions can discard
-pending deliveries. Deletion removes the stream and its pending events.
-Check the confirmation count first. A conflict requires a refresh.
+Changing the audience, destination or subscriptions can discard pending
+deliveries. Replacing only the token keeps them; see [stream status and queued
+events](API.md#stream-status-and-queued-events). Deletion removes the stream and
+its pending events. Check the confirmation count first. A conflict requires a
+refresh.
 Open **Deliveries → Queue recovery** to retry blocked events after correcting the
 receiver or restoring the encryption key. The panel groups failures by safe
 categories (key, invalid event, receiver or other), without exposing SETs or

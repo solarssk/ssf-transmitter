@@ -879,6 +879,61 @@ def test_receiver_queue_changes_during_verification(settings_client, provider, m
     assert updated["pending"] == 1
 
 
+def test_receiver_token_edit_keeps_queue_and_retarget_still_needs_confirmation(settings_client, provider, monkeypatch):
+    import hmac
+    import json
+
+    from app.events import outbox
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    monkeypatch.setattr(outbox, "push_signed_set", AsyncMock(return_value=True))
+    # Registered through the API without a list, so the stored filter is empty: every event.
+    registered = client.post(
+        BASE + "/ssf/streams",
+        headers={"Authorization": f"Bearer {config.settings.ssf_management_token}"},
+        json={
+            "aud": "apple",
+            "delivery": {"endpoint_url": "https://receiver.example.org/events", "endpoint_url_token": "first-token"},
+        },
+    )
+    assert registered.status_code == 201
+
+    def receiver():
+        return client.get(CONNECTIONS).json()["receiver"]
+
+    def change(action, **values):
+        payload = {"revision": receiver()["revision"], "action": action, **values}
+        return client.patch(RECEIVER, headers=headers, json=payload)
+
+    assert change("pause").status_code == 200
+    body = json.dumps(
+        {
+            "body": {
+                "action": "authentik.core.user.write",
+                "context": {"changed_fields": ["is_active"], "is_active": False},
+                "user": {"email": "user@example.test"},
+            }
+        }
+    ).encode()
+    signature = hmac.new(config.settings.ssf_webhook_secret.encode(), body, hashlib.sha256).hexdigest()
+    webhook = client.post(
+        BASE + "/webhook/authentik", content=body, headers={"X-Authentik-Signature": f"sha256={signature}"}
+    )
+    assert webhook.json() == {"status": "accepted", "queued": 1}
+
+    events = receiver()["events"]
+    # Nothing would be discarded, so the edit needs no confirmed pending count.
+    assert change("edit", audience="apple", events=events, token="second-token").status_code == 200
+    assert receiver()["pending"] == 1
+
+    retarget = {"audience": "other", "events": events}
+    assert change("edit", **retarget).status_code == 409
+    assert change("edit", **retarget, pending=1).status_code == 409
+    assert change("edit", **retarget, pending=1, confirm=True).status_code == 200
+    assert receiver()["pending"] == 0
+
+
 def test_trial_rejects_replaced_admin_session(settings_client, provider):
     client = settings_client
     headers = _admin_headers(client, provider)

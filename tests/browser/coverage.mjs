@@ -221,6 +221,14 @@ try{
   assert.equal(await js("document.querySelector('#events').closest('fieldset').getAttribute('aria-labelledby')"),"events-label");
   await click("toggle-stream");await confirm();await expectText("receiver-state","Paused");
   await click("toggle-stream");await confirm();await expectText("receiver-state","Enabled");
+  // Only a change of destination, audience or events threatens the queue.
+  data.receiver.pending=3;await click("refresh");await wait("!"+element("refresh")+".disabled");
+  await edit("token","replacement-token");await submit("receiver-form");
+  await expectText("consequence","3 pending deliveries stay queued.");await click("cancel");
+  await edit("audience","other");await submit("receiver-form");
+  await expectText("consequence","This may discard 3 pending deliveries.");await click("cancel");
+  await js("document.querySelector('#receiver-form [data-discard]').click()");
+  data.receiver.pending=0;await click("refresh");await wait("!"+element("refresh")+".disabled");
   await click("verify");await expectText("receiver-result","Test SET accepted");
   failure={route:"receiver",method:"PATCH",status:502};
   await click("verify");await expectText("receiver-result","did not confirm");

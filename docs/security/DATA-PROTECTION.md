@@ -74,10 +74,11 @@ Signed SETs in the durable outbox contain the event subject email and are encryp
 the same configured Fernet key as receiver tokens. A successfully delivered item is removed from
 SQLite; failed deliveries are retried indefinitely with exponential backoff. Blocked items remain
 encrypted until an operator retries or discards them. The outbox holds at most 10,000 entries;
-webhooks are rejected with `503` while it is full and the sender must retry. Paused streams hold
-queued items. Replacing or deleting a stream, or changing its audience, endpoint, receiver token,
-or event filter, cancels pending items for the old configuration. The outbox does not include
-Apple SCIM user records.
+webhooks are rejected with `503` while it is full and the sender must retry. A paused stream keeps
+queued items and adds new ones until it is enabled or they are discarded; a disabled stream adds
+none. Deleting a stream, or changing its audience, endpoint URL or event filter, cancels pending
+items for the old configuration. Replacing only the receiver token keeps them. The outbox does
+not include Apple SCIM user records.
 
 The operator controls retention through the SQLite volume and backups, including any queued SETs.
 The authenticated `GET /ssf/delivery/status` endpoint exposes counts only;
@@ -89,7 +90,7 @@ them unreadable until the original key is restored; affected entries are blocked
 
 The service does not maintain a searchable subject directory, but pending and blocked encrypted
 SETs can contain personal data. An operator can remove pending entries with
-`DELETE /ssf/delivery/pending` or by replacing/deleting the stream; blocked entries can be
+`DELETE /ssf/delivery/pending` or by deleting the stream; blocked entries can be
 explicitly discarded with `DELETE /ssf/delivery/blocked`. Already delivered events are not
 retained by this service. A subject access, correction, or erasure request should also be directed
 to the actual data controller (the organisation operating Authentik) and, for data already
