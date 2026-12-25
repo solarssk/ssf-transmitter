@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
 import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".ai-review"
 MAX_DIFF_BYTES = 400_000
+MAX_BLOB_BYTES = 1_000_000
+MAX_RECONSTRUCTION_BYTES = 4_000_000
+SHA = re.compile(r"[a-f0-9]{40}")
 BOT = "github-actions[bot]"
 SECRET_PATTERN = re.compile(r"sk-ant-|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|-----BEGIN")
 logger = logging.getLogger(__name__)
@@ -95,20 +101,159 @@ def dismiss(head: str) -> None:
             )
 
 
-def build_diff(files: list[dict], expected_count: int) -> str:
+def complete_patch(file: dict, patch: object) -> bool:
+    # GitHub can omit or truncate large patches; never approve unseen changes.
+    return (
+        isinstance(patch, str)
+        and bool(patch)
+        and sum(line.startswith("+") for line in patch.splitlines()) == file["additions"]
+        and sum(line.startswith("-") for line in patch.splitlines()) == file["deletions"]
+    )
+
+
+def comparison_trees(target: dict) -> tuple[list[dict], list[dict]]:
+    """Resolve the same merge base as the PR diff using immutable commit SHAs."""
+    repository = prefix().rsplit("/pulls/", 1)[0]
+    base, head = target["base"], target["head"]
+    if not SHA.fullmatch(base) or not SHA.fullmatch(head):
+        raise ReviewValidationError("Invalid comparison identities")
+    comparison = api(f"{repository}/compare/{base}...{head}?per_page=1")
+    if not isinstance(comparison, dict) or comparison.get("base_commit", {}).get("sha") != base:
+        raise ReviewValidationError("Comparison base does not match the reviewed base")
+    merge_base = comparison.get("merge_base_commit", {}).get("sha")
+    if not isinstance(merge_base, str) or not SHA.fullmatch(merge_base):
+        raise ReviewValidationError("Unable to resolve the PR merge base")
+
+    def read_tree(commit: str) -> list[dict]:
+        tree = api(f"{repository}/git/trees/{commit}?recursive=1")
+        if not isinstance(tree, dict) or tree.get("truncated") is not False or not isinstance(tree.get("tree"), list):
+            raise ReviewValidationError("Incomplete comparison tree")
+        return tree["tree"]
+
+    return read_tree(merge_base), read_tree(head)
+
+
+def regular_blob(tree: list[dict], filename: str) -> dict:
+    entries = [entry for entry in tree if entry.get("path") == filename]
+    if len(entries) != 1:
+        raise ReviewValidationError("Missing or ambiguous comparison blob")
+    entry = entries[0]
+    sha, size = entry.get("sha"), entry.get("size")
+    if (
+        entry.get("type") != "blob"
+        or entry.get("mode") not in {"100644", "100755"}
+        or not isinstance(sha, str)
+        or not SHA.fullmatch(sha)
+        or type(size) is not int
+        or not 0 <= size <= MAX_BLOB_BYTES
+    ):
+        raise ReviewValidationError("Comparison blob is not a bounded regular file")
+    return entry
+
+
+def blob_bytes(entry: dict) -> bytes:
+    repository = prefix().rsplit("/pulls/", 1)[0]
+    blob = api(f"{repository}/git/blobs/{entry['sha']}")
+    if (
+        not isinstance(blob, dict)
+        or blob.get("sha") != entry["sha"]
+        or blob.get("encoding") != "base64"
+        or blob.get("size") != entry["size"]
+        or not isinstance(blob.get("content"), str)
+    ):
+        raise ReviewValidationError("GitHub blob metadata does not match the comparison tree")
+    content = base64.b64decode(blob["content"].replace("\n", ""), validate=True)
+    identity = hashlib.sha1(f"blob {len(content)}\0".encode() + content, usedforsecurity=False).hexdigest()
+    if len(content) != entry["size"] or identity != entry["sha"]:
+        raise ReviewValidationError("GitHub blob content does not match its identity")
+    if b"\0" in content:
+        raise ReviewValidationError("Comparison blob is not readable text")
+    try:
+        content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ReviewValidationError("Comparison blob is not readable UTF-8 text") from exc
+    return content
+
+
+def text_diff(before: bytes, after: bytes) -> str:
+    """Diff bytes as data, outside the checkout, without repo config or secrets."""
+    with tempfile.TemporaryDirectory(prefix="ssf-review-") as directory:
+        root = Path(directory)
+        (root / "before").write_bytes(before)
+        (root / "after").write_bytes(after)
+        try:
+            completed = subprocess.run(
+                [
+                    "/usr/bin/git",
+                    "diff",
+                    "--no-index",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--no-renames",
+                    "--diff-algorithm=myers",
+                    "--indent-heuristic",
+                    "--unified=3",
+                    "--",
+                    "before",
+                    "after",
+                ],
+                cwd=root,
+                env={
+                    "PATH": os.defpath,
+                    "HOME": directory,
+                    "XDG_CONFIG_HOME": directory,
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                    "GIT_ATTR_NOSYSTEM": "1",
+                    "LC_ALL": "C",
+                },
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ReviewValidationError("Text diff reconstruction timed out") from exc
+    output = completed.stdout.decode("utf-8")
+    first_hunk = output.find("\n@@ ")
+    if completed.returncode != 1 or first_hunk < 0:
+        raise ReviewValidationError("Unable to reconstruct a readable text patch")
+    return output[first_hunk + 1 :].removesuffix("\n")
+
+
+def reconstruct_patch(file: dict, trees: tuple[list[dict], list[dict]], remaining: int) -> tuple[str, int]:
+    before = regular_blob(trees[0], file["filename"])
+    after = regular_blob(trees[1], file["filename"])
+    if before["mode"] != after["mode"] or after["sha"] != file.get("sha"):
+        raise ReviewValidationError("Comparison blob does not match the changed regular file")
+    size = before["size"] + after["size"]
+    if size > remaining:
+        raise ReviewValidationError("Blob reconstruction exceeds the automated review limit")
+    patch = text_diff(blob_bytes(before), blob_bytes(after))
+    if not complete_patch(file, patch):
+        raise ReviewValidationError("Reconstructed patch does not cover all reported changes")
+    return patch, size
+
+
+def build_diff(files: list[dict], expected_count: int, target: dict | None = None) -> str:
     if not files or len(files) != expected_count or len(files) > 100:
         raise ReviewValidationError("Incomplete or oversized changed-file list")
     parts = []
+    trees = None
+    remaining = MAX_RECONSTRUCTION_BYTES
     for file in files:
         patch = file.get("patch")
-        if not isinstance(patch, str) or not patch:
-            raise ReviewValidationError("A changed file has no readable patch")
-        # The API can omit or truncate large/binary patches; never approve unseen changes.
-        if (
-            sum(line.startswith("+") for line in patch.splitlines()) != file["additions"]
-            or sum(line.startswith("-") for line in patch.splitlines()) != file["deletions"]
-        ):
-            raise ReviewValidationError("Patch does not cover all reported changes")
+        if not complete_patch(file, patch):
+            sha = file.get("sha")
+            if target is not None and file.get("status") == "modified" and isinstance(sha, str) and SHA.fullmatch(sha):
+                if trees is None:
+                    trees = comparison_trees(target)
+                patch, size = reconstruct_patch(file, trees, remaining)
+                remaining -= size
+            elif not isinstance(patch, str) or not patch:
+                raise ReviewValidationError("A changed file has no readable patch")
+            else:
+                raise ReviewValidationError("Patch does not cover all reported changes")
         parts.append(json.dumps({k: file[k] for k in ("filename", "status", "previous_filename") if k in file}))
         parts.append(patch)
     diff = "\n".join(parts)
@@ -127,7 +272,7 @@ def prepare() -> None:
     if not eligible(pr) or snapshot(pr)["base"] != os.environ["CHECKOUT_SHA"]:
         raise ReviewValidationError("PR is ineligible or base checkout changed")
     files = pages(prefix() + "/files")
-    diff = build_diff(files, pr["changed_files"])
+    diff = build_diff(files, pr["changed_files"], snapshot(pr))
     logger.info("Review diff: %d files, %d bytes (limit %d bytes)", len(files), len(diff.encode()), MAX_DIFF_BYTES)
     if snapshot(api(prefix())) != snapshot(pr):
         raise ReviewValidationError("PR changed while collecting the diff")
@@ -192,7 +337,7 @@ def submit() -> bool:
     if not eligible(current) or snapshot(current) != {k: target[k] for k in ("head", "base", "base_ref")}:
         raise ReviewValidationError("PR target changed; no review published")
     files = pages(prefix() + "/files")
-    diff = build_diff(files, current["changed_files"])
+    diff = build_diff(files, current["changed_files"], snapshot(current))
     if hashlib.sha256(diff.encode()).hexdigest() != target["digest"]:
         raise ReviewValidationError("Diff changed; no review published")
     approve, text = verdict(os.environ.get("STRUCTURED", ""), target["files"], os.environ.get("MODEL_OUTCOME", ""))

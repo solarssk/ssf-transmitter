@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import importlib.util
 import json
 import sys
@@ -17,6 +19,7 @@ SPEC.loader.exec_module(review)
 
 CHANGED_WORKFLOW = ".github/workflows/ci.yml"
 CONTEXT_GUIDE = "AGENTS.md"
+REPOSITORY_API = "repos/solarssk/ssf-transmitter"
 
 
 def result(**changes):
@@ -155,6 +158,185 @@ def file_patch(**changes):
 def test_unreadable_or_incomplete_diff_is_rejected(files, count):
     with pytest.raises(ValueError):
         review.build_diff(files, count)
+
+
+def git_blob(path: str, content: bytes) -> tuple[dict, dict]:
+    sha = hashlib.sha1(f"blob {len(content)}\0".encode() + content, usedforsecurity=False).hexdigest()
+    entry = {"path": path, "type": "blob", "mode": "100644", "sha": sha, "size": len(content)}
+    blob = {"sha": sha, "size": len(content), "encoding": "base64", "content": base64.b64encode(content).decode()}
+    return entry, blob
+
+
+@pytest.fixture
+def omitted_patch(monkeypatch):
+    path = "uv.lock"
+    old, old_blob = git_blob(path, b"old\n")
+    new, new_blob = git_blob(path, b"new\n")
+    target = review.snapshot(pr())
+    repo = REPOSITORY_API
+    merge_base = "c" * 40
+    responses = {
+        f"{repo}/compare/{target['base']}...{target['head']}?per_page=1": {
+            "base_commit": {"sha": target["base"]},
+            "merge_base_commit": {"sha": merge_base},
+        },
+        f"{repo}/git/trees/{merge_base}?recursive=1": {"truncated": False, "tree": [old]},
+        f"{repo}/git/trees/{target['head']}?recursive=1": {"truncated": False, "tree": [new]},
+        f"{repo}/git/blobs/{old['sha']}": old_blob,
+        f"{repo}/git/blobs/{new['sha']}": new_blob,
+    }
+    calls = []
+
+    def fake_api(path, method="GET", body=None):
+        calls.append((path, method, body))
+        if path.endswith("/pulls/12"):
+            return pr()
+        if path.endswith("/pulls/12/reviews") and method == "POST":
+            return {"id": 123}
+        return responses[path]
+
+    monkeypatch.setattr(review, "api", fake_api)
+    return file_patch(filename=path, sha=new["sha"], patch=None), target, responses, calls
+
+
+@pytest.mark.parametrize("patch", [None, "@@ -1 +1 @@\n-old"])
+def test_missing_or_truncated_text_patch_is_reconstructed(omitted_patch, patch):
+    file, target, responses, calls = omitted_patch
+    file["patch"] = patch
+
+    diff = review.build_diff([file], 1, target)
+
+    assert diff.endswith("@@ -1 +1 @@\n-old\n+new")
+    assert set(responses) == {path for path, method, body in calls}
+    assert all(method == "GET" for path, method, body in calls)
+
+
+def test_large_omitted_lockfile_patch_is_reconstructed(omitted_patch):
+    file, target, responses, _ = omitted_patch
+    before = ("".join(f"old-{i:03d} " + "x" * 300 + "\n" for i in range(200))).encode()
+    after = ("".join(f"new-{i:03d} " + "y" * 300 + "\n" for i in range(200))).encode()
+    old, old_blob = git_blob(file["filename"], before)
+    new, new_blob = git_blob(file["filename"], after)
+    responses[f"{REPOSITORY_API}/git/trees/{'c' * 40}?recursive=1"]["tree"] = [old]
+    responses[f"{REPOSITORY_API}/git/trees/{target['head']}?recursive=1"]["tree"] = [new]
+    responses[f"{REPOSITORY_API}/git/blobs/{old['sha']}"] = old_blob
+    responses[f"{REPOSITORY_API}/git/blobs/{new['sha']}"] = new_blob
+    file.update(sha=new["sha"], additions=200, deletions=200)
+
+    diff = review.build_diff([file], 1, target)
+
+    assert 100_000 < len(diff.encode()) <= review.MAX_DIFF_BYTES
+    assert "-old-000 " in diff
+    assert "+new-199 " in diff
+
+
+def test_reconstruction_does_not_inherit_external_diff_or_token(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    monkeypatch.setenv("GIT_EXTERNAL_DIFF", "/unavailable")
+    run = review.subprocess.run
+    environments = []
+
+    def record(*args, **kwargs):
+        environments.append(kwargs["env"])
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(review.subprocess, "run", record)
+    diff = review.text_diff(b"old\n", b"new\n")
+
+    assert diff.endswith("-old\n+new")
+    assert len(environments) == 1
+    assert "GH_TOKEN" not in environments[0]
+    assert "GIT_EXTERNAL_DIFF" not in environments[0]
+    assert environments[0]["GIT_CONFIG_NOSYSTEM"] == "1"
+
+
+def test_complete_patch_does_not_fetch_blobs(monkeypatch):
+    def unexpected(path):
+        pytest.fail("A complete API patch must not trigger reconstruction")
+
+    monkeypatch.setattr(review, "api", unexpected)
+    diff = review.build_diff([file_patch()], 1, review.snapshot(pr()))
+    assert diff.endswith("@@ -1 +1 @@\n-old\n+new")
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("tree", "Incomplete comparison tree"),
+        ("mode", "Comparison blob is not a bounded regular file"),
+        ("size", "Comparison blob is not a bounded regular file"),
+        ("sha", "Comparison blob does not match the changed regular file"),
+        ("encoding", "GitHub blob metadata does not match"),
+        ("content", "GitHub blob content does not match"),
+        ("count", "Reconstructed patch does not cover all reported changes"),
+        ("base", "Comparison base does not match"),
+        ("budget", "Blob reconstruction exceeds the automated review limit"),
+    ],
+)
+def test_invalid_reconstruction_is_rejected(monkeypatch, omitted_patch, change, reason):
+    file, target, responses, _ = omitted_patch
+    repo = REPOSITORY_API
+    tree = responses[f"{repo}/git/trees/{target['head']}?recursive=1"]
+    blob = responses[f"{repo}/git/blobs/{file['sha']}"]
+    if change == "tree":
+        tree["truncated"] = True
+    elif change == "mode":
+        tree["tree"][0]["mode"] = "120000"
+    elif change == "size":
+        tree["tree"][0]["size"] = review.MAX_BLOB_BYTES + 1
+    elif change == "sha":
+        file["sha"] = "f" * 40
+    elif change == "encoding":
+        blob["encoding"] = "utf-8"
+    elif change == "content":
+        blob["content"] = base64.b64encode(b"bad\n").decode()
+    elif change == "count":
+        file["additions"] = 2
+    elif change == "base":
+        responses[f"{repo}/compare/{target['base']}...{target['head']}?per_page=1"]["base_commit"]["sha"] = "f" * 40
+    else:
+        monkeypatch.setattr(review, "MAX_RECONSTRUCTION_BYTES", 1)
+    with pytest.raises(review.ReviewValidationError, match=reason):
+        review.build_diff([file], 1, target)
+
+
+@pytest.mark.parametrize("binary", [b"\x00binary", b"\xff"])
+def test_nontext_blob_is_not_reconstructed(monkeypatch, binary):
+    entry, blob = git_blob("uv.lock", binary)
+    monkeypatch.setattr(review, "api", lambda path: blob)
+    with pytest.raises(review.ReviewValidationError, match="Comparison blob is not readable"):
+        review.blob_bytes(entry)
+
+
+def test_omitted_rename_patch_still_fails_closed(omitted_patch):
+    file, target, _, calls = omitted_patch
+    file["status"] = "renamed"
+    with pytest.raises(review.ReviewValidationError, match="no readable patch"):
+        review.build_diff([file], 1, target)
+    assert not calls
+
+
+def test_reconstructed_patch_is_rechecked_before_publication(monkeypatch, tmp_path, omitted_patch):
+    file, _, responses, calls = omitted_patch
+    monkeypatch.setattr(review, "STATE", tmp_path)
+    monkeypatch.setattr(review, "dismiss", lambda head: None)
+    monkeypatch.setattr(review, "pages", lambda path: [file])
+    monkeypatch.setenv("STRUCTURED", result(reviewed_files=[file["filename"]]))
+    monkeypatch.setenv("MODEL_OUTCOME", "success")
+
+    review.prepare()
+
+    diff = (tmp_path / "pr.diff").read_text()
+    assert "+new" in diff
+    assert review.submit()
+    assert [path for path, method, _ in calls if method == "POST"] == [f"{REPOSITORY_API}/pulls/12/reviews"]
+    assert sum(path.startswith(f"{REPOSITORY_API}/git/blobs/") for path, _, _ in calls) == 4
+
+    calls.clear()
+    responses[f"{REPOSITORY_API}/git/blobs/{file['sha']}"]["content"] = base64.b64encode(b"bad\n").decode()
+    with pytest.raises(review.ReviewValidationError, match="GitHub blob content does not match"):
+        review.submit()
+    assert all(method == "GET" for _, method, _ in calls)
 
 
 def test_review_accepts_large_complete_diff(monkeypatch, tmp_path):
