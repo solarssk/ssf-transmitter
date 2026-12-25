@@ -623,7 +623,7 @@ async def test_events_queued_during_key_quarantine_are_sent_with_the_new_token(q
     "patch",
     [
         {"aud": "new-audience"},
-        {"delivery": {"endpoint_url": "https://other.example.test/events"}},
+        {"delivery": {"endpoint_url": "https://other.example.test/events", "endpoint_url_token": "new-token"}},
         {"events_requested": [CREDENTIAL_CHANGE]},
         {"aud": "new-audience", "delivery": {"endpoint_url_token": "new-token"}},
     ],
