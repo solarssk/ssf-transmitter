@@ -26,6 +26,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
 - Check SSF, signed SETs, delivery receipts and SCIM contracts in the CI test job.
 
 ### Fixed
+- Keep the focused console tab visible during keyboard navigation on narrow screens.
 - Stop delivery and SCIM workers on exceptional shutdown. Document management bearer authentication in the optional OpenAPI schema.
 - Validate stream identifiers during writes and require an empty HTTP 202 receipt for verification and delivery.
 - Read all Authentik user pages before Apple SCIM writes. Abort incomplete reads and include accounts missing a primary key or email in the sync outcome.

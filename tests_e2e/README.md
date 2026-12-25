@@ -26,3 +26,31 @@ docker stop ssf-e2e
 ```
 
 Use `--no-cov` because the application runs in the container, outside host pytest coverage. [conftest.py](conftest.py) defines the test-only tokens and optional `E2E_MANAGEMENT_TOKEN` / `E2E_WEBHOOK_TOKEN` overrides. No live Apple credentials are needed. Plain `pytest` runs only [the application suite](../tests/README.md).
+
+## Published image upgrade and restore rehearsal
+
+The [Upgrade rehearsal](../.github/workflows/upgrade-rehearsal.yml) workflow exercises
+the pinned v0.6.1 and candidate image manifests on native AMD64 and ARM64
+runners. The fixture creates a synthetic receiver, signing key, pending and
+blocked signed SETs, and an Apple grant with the old image. It starts the old
+service, copies the stopped database and key volumes, starts and restarts the
+candidate, then restores the matching backup into fresh volumes and starts
+the old image again. It checks retained state, signatures, SQLite integrity
+and absence of plaintext migrated credentials. Both derived and dedicated
+encryption key configurations are exercised.
+
+To repeat manually, use a native Docker host and the exact immutable image
+digests recorded for the intended release candidate:
+
+```bash
+bash scripts/check-upgrade.sh "$OLD_IMAGE" "$CANDIDATE_IMAGE" "$ARCH"
+```
+
+Set `OLD_IMAGE` and `CANDIDATE_IMAGE` to the two
+`docker.io/solarssk/ssf-transmitter@sha256:...` references,
+and `ARCH` to `amd64` or `arm64`. The rehearsal uses only uniquely named
+disposable Docker volumes, with container networking disabled. It never uses
+a deployed service or live Apple credentials. The backup contains synthetic
+legacy plaintext credentials, is not uploaded, and is removed with the
+test volumes. The rehearsal is not an Apple interoperability test and does
+not certify a real receiver or device.

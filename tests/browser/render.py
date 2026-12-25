@@ -2,6 +2,7 @@ import json
 import re
 import runpy
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,10 @@ runpy.run_path("tests/conftest.py")
 m = runpy.run_path("tests/test_admin_oidc.py")
 mp = pytest.MonkeyPatch()
 prov = m["provider"].__wrapped__(mp, m["signing_key"].__wrapped__())
+# Use a synthetic long issuer in the real renderer to exercise wrapping,
+# without changing the proxy URL or the mocked identity provider.
+cfg = m["config"].settings
+mp.setattr(m["config"], "settings", replace(cfg, ssf_issuer="https://issuer.example.test/" + "tenant-" * 32))
 c = m["browser"].__wrapped__(prov)
 pages = {}
 
