@@ -20,7 +20,7 @@ Check both the **AI review** workflow run and the review attached to the current
 
 Owner and Dependabot PRs from this repository targeting the default branch trigger review automatically after a 30-second debounce. Forks, drafts, other authors, and other base branches are excluded from this automation; they need manual review.
 
-To rerun, use the **AI review** workflow in Actions, select the default branch, and enter the PR number. Only the repository owner may manually dispatch or rerun a review via that route. For a provider error, inspect the Actions failure, correct subscription access or wait for its usage limit to reset, then rerun. The preparation step logs the number of files and total diff size, or a safe validation reason if preparation fails. Split a PR that exceeds the limit; the reviewer never truncates the diff to fit. Raw API and provider errors are not logged.
+To rerun, use the **AI review** workflow in Actions, select the default branch, and enter the PR number. Only the repository owner may manually dispatch or rerun a review via that route. For a provider error, inspect the Actions failure, correct subscription access or wait for its usage limit to reset, then rerun. The preparation step logs the number of files and total diff size, or a safe validation reason if preparation fails. Split a PR that exceeds the limit; the reviewer never truncates the diff to fit. A file coverage mismatch reports only missing, unexpected, and duplicate path counts (not the raw path strings). Check that the reviewer used the changed-file manifest rather than including files read only for context. Rerun after correcting the cause; an inexact coverage list is never accepted. Raw API and provider errors are not logged.
 
 An automated review can take up to 15 minutes; the full job has a 25-minute limit. There is no paid API fallback or policy-only approval. Each run consumes the configured Claude subscription allowance.
 
@@ -29,7 +29,7 @@ An automated review can take up to 15 minutes; the full job has a 25-minute limi
 Approval requires all of the following:
 
 - The model action completed successfully and returned valid structured output.
-- The reviewer declared the review complete and listed every changed file.
+- The reviewer declared the review complete and listed exactly the changed files in the validated manifest (`.ai-review/target.json`), each once. Files read only as base context belong in the summary, not the coverage list.
 - The verdict is approve with no blocking findings.
 - The full file list and patches are readable, match GitHub's change counts, and fit the 100-file / 400,000-byte review limit (UTF-8, including file metadata).
 - The head commit, base commit, and complete diff are unchanged before publication. A post-publication check confirms the head and base again; if the target changed or cannot be checked, the publisher withdraws the exact approval it created.
