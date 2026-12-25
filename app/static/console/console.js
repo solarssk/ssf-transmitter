@@ -63,8 +63,9 @@ for (const [index, tab] of tabs.entries()) {
     if (!Object.hasOwn(keys, event.key)) return;
     event.preventDefault();
     const target = tabs[(keys[event.key] + tabs.length) % tabs.length];
-    target.focus();
+    target.focus({preventScroll:true});
     target.click();
+    target.scrollIntoView({block:"nearest",inline:"nearest"});
   };
 }
 window.addEventListener("hashchange", () => {
