@@ -174,7 +174,7 @@ def test_delivery_actions_require_management_auth_and_report_counts(client, monk
 
     assert response.status_code == 200
     assert response.json() == {field: 2}
-    operation.assert_awaited_once_with()
+    operation.assert_awaited_once_with(from_management_api=True)
 
 
 def test_webhook_rejects_unsigned_request_by_default(client: TestClient):
