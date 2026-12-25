@@ -56,8 +56,9 @@ Administrators can list and end console sessions and read the
 [sign-in history](docs/Admin-OIDC.md#sessions-and-sign-in-history). Sessions are
 named by random handles that cannot be used to sign in, and these responses carry
 no session cookie, CSRF value or token. An ended session is rejected from its
-next request and cannot commit a change still in progress. Ending it does not revoke
-access at the identity provider. Anyone who can reach the console can add refused
+next request and cannot commit a change still in progress, and a sign-in that
+operator had already started is refused. Ending it does not revoke access at the
+identity provider. Anyone who can reach the console can add refused
 entries to the history, so they are limited separately from successful ones.
 
 ### Public endpoints (no authentication required)

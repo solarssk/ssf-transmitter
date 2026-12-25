@@ -243,9 +243,9 @@ and cannot be used to sign in.
 ### End sessions
 
 End one other session or all other sessions; sign out to end your own. The
-ended browser is rejected from its next request, and a change it has not yet
-committed is not applied. Requests already sent to Apple or the receiver cannot
-be recalled.
+ended browser is rejected from its next request, a change it has not yet
+committed is not applied, and a sign-in the same operator had already started is
+refused. Requests already sent to Apple or the receiver cannot be recalled.
 
 This does not block the user. While they stay in a console group, an active
 Authentik session can sign them straight back in. To block access, remove them

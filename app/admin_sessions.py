@@ -7,7 +7,7 @@ import hmac
 import ipaddress
 import secrets
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Awaitable, Callable, Collection
 from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -154,6 +154,8 @@ class Sessions:
         self._order = 0
         self._cutoff = 0
         self._decisions: dict[str, tuple[int, int, float]] = {}
+        # Subjects whose session an administrator ended, with the newest sign-in started by then.
+        self._ended: dict[str, tuple[int, float]] = {}
 
     def reset_grants(self, grants: Grants) -> None:
         self.grants = grants
@@ -226,7 +228,8 @@ class Sessions:
         role = self.grants.role(groups)
         # A fresh verified group claim supersedes stale grants in other browsers too.
         self._active = {k: v for k, v in self._active.items() if v.subject != subject or v.role is role}
-        if role is None or not subject.strip():
+        # A sign-in already under way when an administrator ended the operator's session grants nothing.
+        if role is None or not subject.strip() or login.order <= self._ended.get(subject, (0, 0.0))[0]:
             _clear_cookie(response, SESSION_COOKIE)
             return None
         self._active = {k: v for k, v in self._active.items() if v.expires > now}
@@ -270,6 +273,11 @@ class Sessions:
         return list(self._active.values())
 
     def end(self, handles: Collection[str]) -> None:
+        now = time.monotonic()
+        self._ended = {k: v for k, v in self._ended.items() if v[1] > now}
+        for session in self._active.values():
+            if session.handle in handles:
+                self._ended[session.subject] = (self._order, now + _LOGIN_TTL)
         self._active = {k: v for k, v in self._active.items() if v.handle not in handles}
 
     @property
@@ -309,8 +317,17 @@ class AdminWrite:
         async with self.sessions.mutation_lock:
             self.check()
 
-    async def commit(self, db: aiosqlite.Connection, publish: Callable[[], None] | None = None) -> None:
+    async def commit(
+        self,
+        db: aiosqlite.Connection,
+        publish: Callable[[], None] | None = None,
+        *,
+        prepare: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         async with self.sessions.mutation_lock:
+            # For writes that depend on who is signed in: that cannot change until the commit.
+            if prepare is not None:
+                await prepare()
             self.check()
             # SQLite executes commit in a worker thread. Once submitted, finish it
             # and publish the live policy even if the HTTP task is cancelled.

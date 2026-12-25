@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 
 import aiosqlite
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -61,20 +62,28 @@ def _require_admin(request: Request) -> Session:
     return session
 
 
-async def _end(request: Request, actor: Session, targets: list[Session], action: str) -> None:
-    """End sessions, record them and audit the action in one commit."""
+async def _end(request: Request, actor: Session, selected: Callable[[Session], bool], action: str) -> int:
+    """End the selected sessions, record them and audit the action in one commit."""
     sessions: Sessions = request.app.state.admin_sessions
-    handles = {target.handle for target in targets}
-    entries = [SignIn(SignInResult.ENDED, t.client, t.subject, t.role) for t in targets]
+    handles: set[str] = set()
     try:
         async with aiosqlite.connect(database.settings.database_path) as db:
             await db.execute("BEGIN IMMEDIATE")
-            await audit_change(db, actor.subject, [action], int(time.time()))
-            await admin_sign_ins.append(db, entries)
-            await AdminWrite(request, actor).commit(db, lambda: sessions.end(handles))
+
+            async def write() -> None:
+                # Chosen under the commit lock, so nobody signs in or out between this and the commit.
+                targets = [s for s in sessions.active() if selected(s)]
+                if targets:
+                    handles.update(t.handle for t in targets)
+                    await audit_change(db, actor.subject, [action], int(time.time()))
+                    entries = [SignIn(SignInResult.ENDED, t.client, t.subject, t.role) for t in targets]
+                    await admin_sign_ins.append(db, entries)
+
+            await AdminWrite(request, actor).commit(db, lambda: sessions.end(handles), prepare=write)
     except aiosqlite.Error, OSError:
         logger.warning("Could not end console sessions")
         raise HTTPException(503, "Unable to end sessions") from None
+    return len(handles)
 
 
 @sessions_router.get(
@@ -126,13 +135,10 @@ async def list_sessions(request: Request) -> SessionList:
 @limiter.shared_limit("10/minute", scope="console_end_session")
 async def end_session(request: Request, handle: str) -> Response:
     actor = await require_write(request)
-    sessions: Sessions = request.app.state.admin_sessions
-    target = next((s for s in sessions.active() if s.handle == handle), None)
-    if target is None:
-        raise HTTPException(404, "Session not found")
-    if target is actor:
+    if handle == actor.handle:
         raise HTTPException(409, "Sign out to end your own session")
-    await _end(request, actor, [target], "session.end")
+    if not await _end(request, actor, lambda s: s.handle == handle, "session.end"):
+        raise HTTPException(404, "Session not found")
     return Response(status_code=204)
 
 
@@ -149,11 +155,7 @@ async def end_session(request: Request, handle: str) -> Response:
 @limiter.limit("5/minute")
 async def end_other_sessions(request: Request) -> dict[str, int]:
     actor = await require_write(request)
-    sessions: Sessions = request.app.state.admin_sessions
-    targets = [s for s in sessions.active() if s is not actor]
-    if targets:
-        await _end(request, actor, targets, "session.end_others")
-    return {"ended": len(targets)}
+    return {"ended": await _end(request, actor, lambda s: s is not actor, "session.end_others")}
 
 
 @sessions_router.get(

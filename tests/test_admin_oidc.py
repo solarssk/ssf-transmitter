@@ -1669,3 +1669,74 @@ def test_unavailable_history_does_not_block_sign_in_or_out(settings_client, prov
     assert provider.login(admin).status_code == 303
     assert "Could not save console sign-in history" in caplog.text
     assert "private-admin" not in caplog.text
+
+
+def test_a_sign_in_already_under_way_does_not_undo_an_end(settings_client, provider):
+    admin, headers = _operator(settings_client, provider, "admin")
+    _operator(settings_client, provider, "target")
+    url = SESSIONS_URL + "/" + _handle_of(admin, "target")
+    elsewhere = TestClient(settings_client.app, base_url=ORIGIN, follow_redirects=False)
+    provider.claims = {"sub": "target", "groups": [ADMIN]}
+    under_way = provider.start(elsewhere)
+    assert admin.delete(url, headers=headers).status_code == 204
+    assert elsewhere.get(CALLBACK, params=under_way).status_code == 403
+    assert elsewhere.get(SESSION).status_code == 401
+    assert provider.login(elsewhere).status_code == 303
+
+
+def test_sessions_to_end_are_chosen_when_the_end_commits(settings_client, provider, monkeypatch):
+    import time
+
+    from starlette.responses import Response
+
+    from app.runtime_settings import actor_digest
+
+    admin, headers = _operator(settings_client, provider, "admin")
+    leaving, _ = _operator(settings_client, provider, "leaving")
+    url = SESSIONS_URL + "/" + _handle_of(admin, "leaving")
+    commit = admin_sessions.AdminWrite.commit
+    during_the_wait = []
+
+    async def after_a_wait(write, *args, **kwargs):
+        while during_the_wait:
+            during_the_wait.pop()(write.sessions)
+        await commit(write, *args, **kwargs)
+
+    def sign_in(store):
+        login = store.begin(Response())
+        store.establish(Response(), subject="arriving", groups=[ADMIN], issued_at=int(time.time()), login=login)
+
+    monkeypatch.setattr(admin_sessions.AdminWrite, "commit", after_a_wait)
+    during_the_wait.append(lambda store: store.logout(Response(), leaving.cookies[SESSION_COOKIE], ""))
+    assert admin.delete(url, headers=headers).status_code == 404
+    assert _audit() == []
+    during_the_wait.append(sign_in)
+    assert admin.post(END_OTHERS, headers=headers).json() == {"ended": 1}
+    assert [s.subject for s in settings_client.app.state.admin_sessions.active()] == ["admin"]
+    assert _rows("SELECT actor FROM console_sign_ins WHERE result = 'ended'") == [(actor_digest("arriving"),)]
+
+
+def test_receiver_is_not_contacted_once_the_session_is_ended(settings_client, provider, monkeypatch):
+    from app.routes import console
+
+    headers = _admin_headers(settings_client, provider)
+    state = settings_client.get(CONNECTIONS).json()["receiver"]
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.routes.streams.push_verification_set", push)
+    store = settings_client.app.state.admin_sessions
+    validate = console.validate_receiver_endpoint_url
+
+    def ended_during_the_check(url, **kwargs):
+        store.end({session.handle for session in store.active()})
+        validate(url, **kwargs)
+
+    monkeypatch.setattr(console, "validate_receiver_endpoint_url", ended_during_the_check)
+    payload = {
+        "revision": state["revision"],
+        "action": "register",
+        "audience": "apple",
+        "endpoint": "https://receiver.example.org/events",
+        "events": state["supported"],
+    }
+    assert settings_client.patch(RECEIVER, json=payload, headers=headers).status_code == 401
+    push.assert_not_awaited()
