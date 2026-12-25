@@ -3,9 +3,19 @@
   "additionalProperties": false,
   "properties": {
     "verdict": {"type": "string", "enum": ["approve", "comment"]},
-    "complete": {"type": "boolean"},
-    "reviewed_files": {"type": "array", "items": {"type": "string"}},
-    "summary": {"type": "string"},
+    "complete": {
+      "type": "boolean",
+      "description": "True only after reviewing every changed patch listed in .ai-review/target.json and sufficient base context."
+    },
+    "reviewed_files": {
+      "type": "array",
+      "description": "Only changed paths from .ai-review/target.json whose entire patches were reviewed. For complete=true, exactly the manifest files, each once. Exclude files read only as base context.",
+      "items": {"type": "string"}
+    },
+    "summary": {
+      "type": "string",
+      "description": "Review summary including relevant base context checked and any limitations."
+    },
     "blocking_findings": {
       "type": "array",
       "items": {

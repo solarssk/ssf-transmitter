@@ -1,0 +1,38 @@
+name: Upgrade rehearsal
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/upgrade-rehearsal.yml'
+      - 'scripts/check-upgrade.sh'
+      - 'tests_e2e/upgrade_fixture.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    name: Published image upgrade and restore (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # Explicitly test the previously published v0.6.1 and the verified beta
+      # from #283. Update these pins for the next release candidate.
+      - name: Rehearse stopped backup, upgrade and rollback
+        env:
+          ARCH: ${{ matrix.arch }}
+          OLD_IMAGE: docker.io/solarssk/ssf-transmitter@sha256:c2e24bb8ca9242f85ea080dc6fa9768fe61b9e716c1f1e03964eaac7ac95680a
+          CANDIDATE_IMAGE: docker.io/solarssk/ssf-transmitter@sha256:8d3484570ea6dc5db94a453c235e6dfcfdbf104eabb74ae5cb4870516049333b
+        run: bash scripts/check-upgrade.sh "$OLD_IMAGE" "$CANDIDATE_IMAGE" "$ARCH"
