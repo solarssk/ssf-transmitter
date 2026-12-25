@@ -15,6 +15,9 @@ assert SPEC.loader is not None
 review = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(review)
 
+CHANGED_WORKFLOW = ".github/workflows/ci.yml"
+CONTEXT_GUIDE = "AGENTS.md"
+
 
 def result(**changes):
     return json.dumps(
@@ -82,6 +85,36 @@ def test_incomplete_or_unsafe_review_is_rejected(changes):
     raw = result(**changes)
     with pytest.raises(ValueError):
         review.verdict(raw, ["app/main.py"], "success")
+
+
+def test_changed_file_review_can_describe_base_context_in_summary():
+    approved, body = review.verdict(
+        result(
+            reviewed_files=[CHANGED_WORKFLOW],
+            summary=f"Reviewed the entire patch and read {CONTEXT_GUIDE} as base context.",
+        ),
+        [CHANGED_WORKFLOW],
+        "success",
+    )
+    assert approved
+    assert CONTEXT_GUIDE in body
+
+
+@pytest.mark.parametrize(
+    "paths,reason",
+    [
+        ([CHANGED_WORKFLOW, CONTEXT_GUIDE], "missing: 0, unexpected: 1, duplicates: 0"),
+        ([CONTEXT_GUIDE], "missing: 1, unexpected: 1, duplicates: 0"),
+        ([CHANGED_WORKFLOW, CHANGED_WORKFLOW], "missing: 0, unexpected: 0, duplicates: 1"),
+        ([], "missing: 1, unexpected: 0, duplicates: 0"),
+    ],
+)
+def test_inexact_changed_file_coverage_is_rejected_without_logging_paths(paths, reason):
+    raw = result(reviewed_files=paths)
+    with pytest.raises(review.ReviewValidationError, match=reason) as exc:
+        review.verdict(raw, [CHANGED_WORKFLOW], "success")
+    assert CONTEXT_GUIDE not in str(exc.value)
+    assert CHANGED_WORKFLOW not in str(exc.value)
 
 
 def test_findings_override_approve_verdict():
