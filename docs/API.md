@@ -212,6 +212,8 @@ The values follow [OpenID Shared Signals Framework 1.0, stream status](https://o
 | `paused` | Queued | Held, then sent oldest first once enabled |
 | `disabled` | Ignored | Discarded |
 
+Blocked deliveries are not pending, so `disabled` keeps them. `POST /ssf/delivery/retry-blocked` can still send them once the stream is enabled again; discard them with `DELETE /ssf/delivery/blocked` if they must not be sent.
+
 A backlog drains in batches of up to 25, at least 5 seconds apart. A delivery that fails is retried later, so newer events can overtake it. SETs are signed when queued, so keep their signing key published until the backlog is empty.
 
 Deleting the stream, or changing its audience, endpoint URL or event filter, cancels pending deliveries, so a SET signed for one receiver is not sent to another. Listing the same events in another order, or naming every supported event instead of none, is not a change.
