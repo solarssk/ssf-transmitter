@@ -110,8 +110,9 @@ def test_changed_file_review_can_describe_base_context_in_summary():
     ],
 )
 def test_inexact_changed_file_coverage_is_rejected_without_logging_paths(paths, reason):
+    raw = result(reviewed_files=paths)
     with pytest.raises(review.ReviewValidationError, match=reason) as exc:
-        review.verdict(result(reviewed_files=paths), [CHANGED_WORKFLOW], "success")
+        review.verdict(raw, [CHANGED_WORKFLOW], "success")
     assert CONTEXT_GUIDE not in str(exc.value)
     assert CHANGED_WORKFLOW not in str(exc.value)
 
