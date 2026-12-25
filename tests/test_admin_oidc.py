@@ -934,6 +934,70 @@ def test_receiver_token_edit_keeps_queue_and_retarget_still_needs_confirmation(s
     assert receiver()["pending"] == 0
 
 
+def _register_receiver(client, headers, monkeypatch):
+    """Register a receiver from the console and return the mock that records stream-updated sends."""
+    notice = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.routes.streams.push_stream_updated_set", notice)
+    state = client.get(CONNECTIONS).json()["receiver"]
+    registered = client.patch(
+        RECEIVER,
+        headers=headers,
+        json={
+            "revision": state["revision"],
+            "action": "register",
+            "audience": "apple",
+            "endpoint": "https://receiver.example.org/events",
+            "token": "synthetic-receiver-credential",
+            "events": state["supported"],
+        },
+    )
+    assert registered.status_code == 200
+    return notice
+
+
+def test_receiver_pause_and_resume_tell_the_receiver(settings_client, provider, monkeypatch):
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    notice = _register_receiver(client, headers, monkeypatch)
+
+    def change(action, revision=None):
+        revision = revision or client.get(CONNECTIONS).json()["receiver"]["revision"]
+        return client.patch(RECEIVER, headers=headers, json={"revision": revision, "action": action})
+
+    while_enabled = client.get(CONNECTIONS).json()["receiver"]["revision"]
+    assert change("pause").status_code == 200
+    assert change("pause").status_code == 200
+    assert change("pause", revision=while_enabled).status_code == 409
+    assert change("resume").status_code == 200
+
+    assert [call.args[0].status for call in notice.await_args_list] == ["paused", "enabled"]
+
+
+def test_receiver_pause_sends_nothing_once_the_session_is_revoked(settings_client, provider, monkeypatch):
+    from starlette.responses import Response
+
+    from app import database
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    notice = _register_receiver(client, headers, monkeypatch)
+    revision = client.get(CONNECTIONS).json()["receiver"]["revision"]
+    cookie = client.cookies.get(SESSION_COOKIE)
+    validate = database.ConsoleEdit.validate
+
+    async def logout_then_validate(edit, db):
+        client.app.state.admin_sessions.logout(Response(), cookie, "")
+        await validate(edit, db)
+
+    monkeypatch.setattr(database.ConsoleEdit, "validate", logout_then_validate)
+    response = client.patch(RECEIVER, headers=headers, json={"revision": revision, "action": "pause"})
+
+    assert response.status_code == 401
+    notice.assert_not_awaited()
+    _admin_headers(client, provider)
+    assert client.get(CONNECTIONS).json()["receiver"]["status"] == "enabled"
+
+
 def test_trial_rejects_replaced_admin_session(settings_client, provider):
     client = settings_client
     headers = _admin_headers(client, provider)

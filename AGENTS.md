@@ -131,6 +131,7 @@ Read `tests/conftest.py` before writing tests.
 |---|---|
 | `mock_preflight` (autouse) | Skips `run_preflight_checks()`; avoids `sys.exit` in lifespan |
 | `mock_push_verification_set` (autouse) | Blocks real outbound HTTP on stream create |
+| `mock_push_stream_updated_set` (autouse) | Blocks real outbound HTTP on stream status changes |
 | `mock_dns_resolve` (autouse) | Returns public IP for SSRF checks; opt out with `@pytest.mark.no_dns_mock` |
 | `disable_rate_limits` (autouse) | Disables slowapi; opt in with `@pytest.mark.enable_rate_limit` |
 

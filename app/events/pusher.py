@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.config import settings
-from app.crypto import sign_set, sign_verification_set
+from app.crypto import STREAM_UPDATED_EVENT_URI, sign_set, sign_stream_updated_set, sign_verification_set
 from app.database import Stream
 from app.events.mapper import MappedEvent
 from app.security.log_sanitize import sanitize_for_log
@@ -17,6 +17,8 @@ from app.security.url_validation import _is_blocked_ip, _resolve_host, receiver_
 
 logger = logging.getLogger(__name__)
 
+# The operator's pause or disable waits for this send, so it is bounded as a whole.
+_STREAM_UPDATED_DEADLINE_SECONDS = 10
 
 _SET_ERROR_CODES = frozenset(
     {
@@ -217,6 +219,29 @@ async def push_signed_set(stream: Stream, token: str, event_uri: str) -> bool:
         response.status_code,
     )
     return True
+
+
+async def push_stream_updated_set(stream: Stream) -> bool:
+    """Tell the receiver the stream's status (SSF 1.0 §8.1.5). Never raises.
+
+    ``stream`` carries the status to announce and the configuration to send it with.
+    One attempt and no queue: a late retry could arrive after a newer status.
+    """
+    try:
+        token = sign_stream_updated_set(audience=stream.aud, stream_id=stream.stream_id, status=stream.status)
+        async with asyncio.timeout(_STREAM_UPDATED_DEADLINE_SECONDS):
+            if await push_signed_set(stream, token, STREAM_UPDATED_EVENT_URI):
+                return True
+    except ReceiverRejectedSET, TimeoutError:
+        pass  # the warning below covers both
+    except Exception:
+        logger.exception("Failed to send stream-updated SET aud=%s", sanitize_for_log(stream.aud))
+    logger.warning(
+        "Receiver did not confirm the stream status stream_id=%s status=%s; the change applies anyway",
+        sanitize_for_log(stream.stream_id),
+        sanitize_for_log(stream.status),
+    )
+    return False
 
 
 async def push_verification_set(stream: Stream, state: str | None = None) -> bool:

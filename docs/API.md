@@ -204,13 +204,15 @@ Returns the current stream status.
 
 ### Stream status and queued events
 
-The values follow [OpenID Shared Signals Framework 1.0, stream status](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-status). Change them with `PATCH /ssf/streams`.
+The values follow [OpenID Shared Signals Framework 1.0, stream status](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-status). Change them with `PATCH /ssf/streams`, or pause and resume from the console.
 
 | `status` | New matching webhooks | Pending deliveries |
 |---|---|---|
 | `enabled` | Queued | Sent |
 | `paused` | Queued | Held, then sent oldest first once enabled |
 | `disabled` | Ignored | Discarded |
+
+Each change of status sends the receiver a [Stream Updated SET](#stream-updated-set).
 
 Blocked deliveries are not pending, so `disabled` keeps them. `POST /ssf/delivery/retry-blocked` can still send them once the stream is enabled again; discard them with `DELETE /ssf/delivery/blocked` if they must not be sent.
 
@@ -219,6 +221,19 @@ A backlog drains in batches of up to 25, at least 5 seconds apart. A delivery th
 Deleting the stream, or changing its audience, endpoint URL or event filter, cancels pending deliveries, so a SET signed for one receiver is not sent to another. Listing the same events in another order, or naming every supported event instead of none, is not a change.
 
 Replacing only the receiver token keeps pending deliveries. The signed SET does not contain the token, so they are sent with the new one without waiting out their retry backoff. Blocked deliveries can be retried with it too. If the new token belongs to a different receiver account behind the same URL and audience, discard pending and blocked deliveries first.
+
+### Stream Updated SET
+
+SSF 1.0 ([§8.1.5](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-updated-event)) requires a transmitter that changes a stream's status on its own to tell the receiver. Every status change here comes from the operator, so each one sends a `stream-updated` SET with the new `status` and the stream ID in `sub_id`. It is sent even though it is not among the stream's events, and it omits the optional `reason`.
+
+| Change | When it is sent |
+|---|---|
+| To `paused` or `disabled` | Before the change is saved, to the current endpoint and audience |
+| To `enabled` | After the change is saved and before held deliveries, to the new configuration |
+
+The receiver gets one attempt of at most 10 seconds, so the request can take that much longer. A rejection, error or timeout never undoes or blocks the change: the response is the same, and a warning `Receiver did not confirm the stream status` is logged. The SET is not queued or retried, because a late `paused` could arrive after `enabled`. Check the receiver if you see the warning.
+
+Nothing is sent when the status does not change, when a stream is deleted, or when startup pauses a stream because its stored token cannot be decrypted. Stopping such a stream sends nothing either; enabling it with a new token does. Apple Business Manager's handling of this event has not been tested.
 
 ### `GET /ssf/delivery/status`
 
@@ -405,6 +420,7 @@ and deployment requirements.
 | Event URI | Triggered by |
 |---|---|
 | `https://schemas.openid.net/secevent/ssf/event-type/verification` | Stream registration (`POST /ssf/streams`) |
+| `https://schemas.openid.net/secevent/ssf/event-type/stream-updated` | Stream [status change](#stream-updated-set) |
 | `https://schemas.openid.net/secevent/caep/event-type/session-revoked` | Explicit Authentik account disablement |
 | `https://schemas.openid.net/secevent/caep/event-type/credential-change` | Password change (`user.write` with `password` in `changed_fields`) |
 
@@ -425,7 +441,7 @@ Each pushed SET is an RS256 JWT with `typ: secevent+jwt`. Relevant claims:
 
 **CAEP** events include `event_timestamp`, `initiating_entity`, and `reason_admin`. Credential changes also include `credential_type` and `change_type`. See [event mapping](Event-Mapping.md) for emission rules.
 
-Verification SETs use `sub_id` with `format: opaque` (stream UUID) instead.
+Verification and Stream Updated SETs use `sub_id` with `format: opaque` (stream UUID) instead.
 
 ---
 

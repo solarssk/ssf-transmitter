@@ -21,7 +21,7 @@ from app.database import (
     save_stream,
     update_stream,
 )
-from app.events.pusher import push_verification_set
+from app.events.pusher import push_stream_updated_set, push_verification_set
 from app.models import SUPPORTED_EVENT_URIS, StreamCreateRequest, StreamPatchRequest
 from app.rate_limit import limiter
 from app.security.log_sanitize import sanitize_for_log
@@ -184,7 +184,7 @@ async def _patch_stream_body(body: StreamPatchRequest, expected_id: str | None) 
         patch["delivery"] = delivery_patch
 
     try:
-        stream = await update_stream(patch, expected_id=expected_id)
+        stream = await update_stream(patch, expected_id=expected_id, notify=push_stream_updated_set)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not stream:
