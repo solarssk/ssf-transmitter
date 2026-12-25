@@ -161,8 +161,14 @@ def verdict(raw: str, files: list[str], outcome: str) -> tuple[bool, str]:
     reviewed = value["reviewed_files"]
     if not isinstance(reviewed, list) or any(not isinstance(item, str) for item in reviewed):
         raise ReviewValidationError("Invalid reviewed-file list")
-    if not value["complete"] or sorted(reviewed) != sorted(files):
-        raise ReviewValidationError("Review did not cover every changed file")
+    if not value["complete"]:
+        raise ReviewValidationError("Model reported an incomplete review")
+    if sorted(reviewed) != sorted(files):
+        expected, actual = set(files), set(reviewed)
+        raise ReviewValidationError(
+            f"Review file coverage mismatch (missing: {len(expected - actual)}, "
+            f"unexpected: {len(actual - expected)}, duplicates: {len(reviewed) - len(actual)})"
+        )
     summary = value["summary"]
     findings = value["blocking_findings"]
     if not isinstance(summary, str) or not summary.strip() or not isinstance(findings, list):
