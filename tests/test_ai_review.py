@@ -84,6 +84,33 @@ def test_incomplete_or_unsafe_review_is_rejected(changes):
         review.verdict(raw, ["app/main.py"], "success")
 
 
+def test_changed_file_review_can_describe_base_context_in_summary():
+    path = ".github/workflows/ci.yml"
+    approved, body = review.verdict(
+        result(reviewed_files=[path], summary="Reviewed the entire patch and read AGENTS.md as base context."),
+        [path],
+        "success",
+    )
+    assert approved
+    assert "AGENTS.md" in body
+
+
+@pytest.mark.parametrize(
+    "paths,reason",
+    [
+        ([".github/workflows/ci.yml", "AGENTS.md"], "missing: 0, unexpected: 1, duplicates: 0"),
+        (["AGENTS.md"], "missing: 1, unexpected: 1, duplicates: 0"),
+        ([".github/workflows/ci.yml", ".github/workflows/ci.yml"], "missing: 0, unexpected: 0, duplicates: 1"),
+        ([], "missing: 1, unexpected: 0, duplicates: 0"),
+    ],
+)
+def test_inexact_changed_file_coverage_is_rejected_without_logging_paths(paths, reason):
+    with pytest.raises(review.ReviewValidationError, match=reason) as exc:
+        review.verdict(result(reviewed_files=paths), [".github/workflows/ci.yml"], "success")
+    assert "AGENTS.md" not in str(exc.value)
+    assert ".github/workflows/ci.yml" not in str(exc.value)
+
+
 def test_findings_override_approve_verdict():
     assert not review.verdict(
         result(blocking_findings=[{"file": "app/main.py", "issue": "Concrete broken path"}]), ["app/main.py"], "success"
