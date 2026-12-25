@@ -283,6 +283,22 @@ async def init_db() -> dict[str, str]:
         if not any(column[1] == "authorization_id" for column in columns):
             await db.execute("ALTER TABLE operation_history ADD COLUMN authorization_id TEXT")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_history_kind_id ON operation_history(kind, id)")
+        # Console sign-ins: a keyed hash of the operator, never the subject or name.
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS console_sign_ins (
+              id INTEGER PRIMARY KEY,
+              occurred_at INTEGER NOT NULL,
+              refused INTEGER NOT NULL,
+              result TEXT NOT NULL,
+              actor TEXT,
+              role TEXT,
+              address TEXT NOT NULL,
+              user_agent TEXT NOT NULL
+            )
+            """
+        )
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_sign_ins_refused_id ON console_sign_ins(refused, id)")
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS set_outbox (

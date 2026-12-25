@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -25,6 +26,7 @@ _MAX_PENDING = 256
 _MAX_SESSIONS = 256
 _ADMIN_RESERVE = 16
 _MAX_DECISIONS = 1024
+_MAX_USER_AGENT = 256
 LOGIN_COOKIE = "__Host-ssf-login"
 SESSION_COOKIE = "__Host-ssf-session"
 
@@ -53,6 +55,38 @@ class Grants:
         if self.viewer_group and self.viewer_group in groups:
             return Role.VIEWER
         return None
+
+
+def clean_label(value: object, limit: int) -> str:
+    """Bounded printable text from a value that arrived from outside."""
+    if not isinstance(value, str):
+        return ""
+    return "".join(filter(str.isprintable, value)).strip()[:limit]
+
+
+@dataclass(frozen=True, repr=False)
+class ClientInfo:
+    """Where a request came from. Shown to administrators, never used to authorize."""
+
+    address: str = ""
+    user_agent: str = ""
+
+    @classmethod
+    def of(cls, request: Request) -> ClientInfo:
+        # Uvicorn takes the peer from X-Forwarded-For only behind SSF_FORWARDED_ALLOW_IPS.
+        try:
+            address = str(ipaddress.ip_address(request.client.host if request.client else ""))
+        except ValueError:
+            address = ""
+        agent = clean_label(request.headers.get("user-agent"), _MAX_USER_AGENT)
+        return cls(address.partition("%")[0], agent)
+
+
+@dataclass
+class Activity:
+    """The one thing about a session that changes after sign-in."""
+
+    last_seen_at: int = 0
 
 
 def _random_value() -> str:
@@ -87,6 +121,15 @@ class Session:
     expires: float
     csrf: str = field(default_factory=_random_value)
     apple_binding: str = field(default_factory=_random_value)
+    # Names this session to administrators. Unlike the cookie value, it grants nothing.
+    handle: str = field(default_factory=_random_value)
+    # From the ID token. Kept in memory only, for as long as the session.
+    name: str | None = None
+    client: ClientInfo = field(default_factory=ClientInfo)
+    # Wall-clock times for display. `expires` above is the monotonic deadline that is enforced.
+    signed_in_at: int = 0
+    expires_at: int = 0
+    activity: Activity = field(default_factory=Activity, compare=False)
 
     def permits(self, csrf: str, *, admin: bool) -> bool:
         return (not admin or self.role is Role.ADMIN) and _matches(self.csrf, csrf)
@@ -165,7 +208,15 @@ class Sessions:
         return True
 
     def establish(
-        self, response: Response, *, subject: str, groups: object, issued_at: int, login: Login
+        self,
+        response: Response,
+        *,
+        subject: str,
+        groups: object,
+        issued_at: int,
+        login: Login,
+        name: str | None = None,
+        client: ClientInfo | None = None,
     ) -> Session | None:
         """Accept only claims from the configured provider after ID token validation."""
         now = time.monotonic()
@@ -183,7 +234,17 @@ class Sessions:
         if len(self._active) >= _MAX_SESSIONS or (role is Role.VIEWER and viewers >= _MAX_SESSIONS - _ADMIN_RESERVE):
             raise OverflowError("Too many active sessions")
         session_id = _random_value()
-        session = Session(subject, role, now + _SESSION_TTL)
+        signed_in_at = int(time.time())
+        session = Session(
+            subject,
+            role,
+            now + _SESSION_TTL,
+            name=name,
+            client=client or ClientInfo(),
+            signed_in_at=signed_in_at,
+            expires_at=signed_in_at + _SESSION_TTL,
+            activity=Activity(signed_in_at),
+        )
         self._active[session_id] = session
         _set_cookie(response, SESSION_COOKIE, session_id, _SESSION_TTL)
         return session
@@ -195,11 +256,37 @@ class Sessions:
             return None
         return session
 
-    def logout(self, response: Response, session_id: str, browser: str) -> None:
-        self._active.pop(session_id, None)
+    def use(self, session_id: str) -> Session | None:
+        """Look up the session a browser presented and note its activity."""
+        session = self.lookup(session_id)
+        if session is not None:
+            session.activity.last_seen_at = int(time.time())
+        return session
+
+    def active(self) -> list[Session]:
+        """Every unexpired session, without the cookie values that key them."""
+        now = time.monotonic()
+        self._active = {k: v for k, v in self._active.items() if v.expires > now}
+        return list(self._active.values())
+
+    def end(self, handles: Collection[str]) -> None:
+        self._active = {k: v for k, v in self._active.items() if v.handle not in handles}
+
+    @property
+    def slots(self) -> int:
+        return _MAX_SESSIONS
+
+    @property
+    def admin_reserve(self) -> int:
+        return _ADMIN_RESERVE
+
+    def logout(self, response: Response, session_id: str, browser: str) -> Session | None:
+        """Drop this browser's session and sign-in challenge. Return the session if it was still there."""
+        session = self._active.pop(session_id, None)
         self._pending.pop(browser, None)
         _clear_cookie(response, SESSION_COOKIE)
         _clear_cookie(response, LOGIN_COOKIE)
+        return session
 
 
 class AdminWrite:
@@ -243,7 +330,7 @@ class AdminWrite:
 
 def require_session(request: Request) -> Session:
     sessions: Sessions = request.app.state.admin_sessions
-    session = sessions.lookup(request.cookies.get(SESSION_COOKIE, ""))
+    session = sessions.use(request.cookies.get(SESSION_COOKIE, ""))
     if session is None:
         raise HTTPException(401, "Console sign-in required")
     return session

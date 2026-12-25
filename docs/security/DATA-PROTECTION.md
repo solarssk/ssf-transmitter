@@ -58,6 +58,22 @@ determination belongs to the operator, not this document.
   pseudonymised tokens is entirely a function of the operator's own log pipeline (see
   [SECURITY.md](../../SECURITY.md)'s "Deployment requirements").
 
+## Console sessions and sign-ins
+
+This applies only when the [console](../Admin-OIDC.md#sessions-and-sign-in-history) is enabled.
+Administrators can see the following about console operators, not about the subjects of security
+events.
+
+| Data | Where | Kept |
+|---|---|---|
+| Display name from the ID token | Memory | With the session. An expired one is cleared at the next lookup, list or sign-in, or on restart |
+| IP address and `User-Agent` of a session | Memory | Same |
+| Sign-in history: time, result, pseudonymous operator ID, role, IP address, `User-Agent` | SQLite, not encrypted | Latest 500 refused and 500 other entries, with no age limit |
+
+Treat IP addresses as personal data. The pseudonym is an HMAC of the OIDC subject keyed like the log
+pseudonyms, so whoever holds the key can match it to a known subject. No name is stored. To erase
+the history, stop the service and delete the rows of `console_sign_ins`; backups keep their copies.
+
 ## Retention
 
 OIDC sessions expire after 30 minutes. Expired records are removed on lookup
