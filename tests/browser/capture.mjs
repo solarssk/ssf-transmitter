@@ -72,28 +72,34 @@ try {
     await writeFile(join(output,name+".png"),Buffer.from(result.data,"base64"));
     console.log("Verified "+name);
   };
-  for(const theme of ["light","dark"]){
-    await js("setTheme("+String(theme==="dark")+")");
-    await select("login");await capture("setup-00-login-"+theme);
-    await select("setup");
-    await wait(visible("guide")+" && "+visible("stream"));
-    await capture("setup-01-receiver-"+theme);
-    await click("fill");await click("save-receiver");await wait("document.getElementById('review').open");await click("confirm");
-    await wait("document.getElementById('receiver-state').textContent==='Enabled'");
-    await click("continue");await wait(visible("hook"));await capture("setup-02-webhook-"+theme);
-    await click("continue");await wait(visible("directory")+" && "+visible("editor"));await capture("setup-03-directory-"+theme);
-    await click("continue");await wait(visible("access"));await capture("setup-04-oidc-"+theme);
-    await click("continue");await wait(visible("overview"));await capture("setup-05-review-"+theme);await click("continue");
-    await select("healthy");
-    for(const [index,name,id] of [[1,"overview","overview"],[2,"stream","stream"],[3,"webhook","hook"],[4,"deliveries","deliveries"],[5,"directory","directory"],[6,"oidc","access"]]){
-      await click("tab-"+id);await wait(visible(id));
-      if(id==="directory")await wait(visible("editor"));
-      await capture("panel-0"+index+"-"+name+"-"+theme);
+  for(const width of [1440,375]){
+    await viewport(width,width===375?900:1000);
+    const prefix=width===375?"mobile-":"";
+    for(const theme of ["light","dark"]){
+      const shot=name=>capture(prefix+name+"-"+theme,width);
+      await js("setTheme("+String(theme==="dark")+")");
+      await select("login");await shot("setup-00-login");
+      await select("setup");
+      await wait(visible("guide")+" && "+visible("stream"));
+      await shot("setup-01-receiver");
+      await click("fill");await click("save-receiver");await wait("document.getElementById('review').open");await click("confirm");
+      await wait("document.getElementById('receiver-state').textContent==='Enabled'");
+      await click("continue");await wait(visible("hook"));await shot("setup-02-webhook");
+      await click("continue");await wait(visible("directory")+" && "+visible("editor"));await shot("setup-03-directory");
+      await click("continue");await wait(visible("access"));await shot("setup-04-oidc");
+      await click("continue");await wait(visible("overview"));await shot("setup-05-review");await click("continue");
+      await select("healthy");
+      await js("document.getElementById('tab-overview').focus()");
+      for(const [index,name,id] of [[1,"overview","overview"],[2,"stream","stream"],[3,"webhook","hook"],[4,"deliveries","deliveries"],[5,"directory","directory"],[6,"oidc","access"]]){
+        if(index>1){
+          await call("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"ArrowRight",code:"ArrowRight",windowsVirtualKeyCode:39});
+          await call("Input.dispatchKeyEvent",{type:"keyUp",key:"ArrowRight",code:"ArrowRight",windowsVirtualKeyCode:39});
+        }
+        await wait(visible(id));
+        if(id==="directory")await wait(visible("editor"));
+        await shot("panel-0"+index+"-"+name);
+      }
     }
-    await viewport(390,900);
-    await select("healthy");
-    await click("tab-stream");await capture("mobile-stream-"+theme,390);
-    await viewport(1440,1000);
   }
   assert.deepEqual(errors,[]);
   // Contact sheets are composed from the actual captures without changing their pixels.
