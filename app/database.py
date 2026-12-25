@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 MAX_OUTBOX_ITEMS = 10_000
 _BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
+_SELECT_CURRENT_STREAM = "SELECT * FROM streams ORDER BY created_at DESC LIMIT 1"
 _queue_revision_key = secrets.token_bytes(32)
 
 # Serializes stream mutations with each other and with outbox delivery, so
@@ -390,7 +391,7 @@ class ConsoleEdit:
     async def validate(self, db: aiosqlite.Connection) -> None:
         """Raise if the stream or the reviewed queue changed since the operator saw it."""
         db.row_factory = aiosqlite.Row
-        rows = list(await db.execute_fetchall("SELECT * FROM streams ORDER BY created_at DESC LIMIT 1"))
+        rows = list(await db.execute_fetchall(_SELECT_CURRENT_STREAM))
         if (_row_to_stream(rows[0]) if rows else None) != self.stream:
             raise StreamChangedError
         if self.pending is not None:
@@ -540,7 +541,7 @@ async def _stop_notice(payload: dict[str, Any], expected_id: str | None, edit: C
         if edit:
             await edit.validate(db)  # A stale console request must not tell the receiver anything.
         db.row_factory = aiosqlite.Row
-        cursor = await db.execute("SELECT * FROM streams ORDER BY created_at DESC LIMIT 1")
+        cursor = await db.execute(_SELECT_CURRENT_STREAM)
         row = await cursor.fetchone()
     if row is None or (expected_id is not None and row["stream_id"] != expected_id):
         return None
@@ -583,7 +584,7 @@ async def update_stream(
             if edit:
                 await edit.validate_and_audit(db)
             db.row_factory = aiosqlite.Row
-            cursor = await db.execute("SELECT * FROM streams ORDER BY created_at DESC LIMIT 1")
+            cursor = await db.execute(_SELECT_CURRENT_STREAM)
             row = await cursor.fetchone()
             if row is None or (expected_id is not None and row["stream_id"] != expected_id):
                 return None

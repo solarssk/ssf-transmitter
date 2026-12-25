@@ -149,6 +149,17 @@ async def test_nothing_is_sent_without_a_status_change(stream, patch):
 
 
 @pytest.mark.anyio
+async def test_a_rejected_patch_sends_nothing(stream):
+    notify = AsyncMock()
+
+    with pytest.raises(ValueError, match="events_requested must be a list"):
+        await database.update_stream({"status": "paused", "events_requested": "all"}, notify=notify)
+
+    notify.assert_not_awaited()
+    assert (await database.get_stream_by_id(stream.stream_id)).status == "enabled"
+
+
+@pytest.mark.anyio
 async def test_nothing_is_sent_for_another_stream(stream):
     notify = AsyncMock()
 
