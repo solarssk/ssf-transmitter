@@ -86,7 +86,11 @@ def test_registration_is_recorded_without_any_values(stream_id):
     [
         ({"aud": "new-audience"}, ("stream.edit",)),
         ({"events_requested": [CREDENTIAL_CHANGE]}, ("stream.edit",)),
-        ({"delivery": {"endpoint_url": "https://other.example.test/events"}}, ("stream.edit",)),
+        # Resending the same token leaves the URL as the only change.
+        (
+            {"delivery": {"endpoint_url": "https://other.example.test/events", "endpoint_url_token": RECEIVER_TOKEN}},
+            ("stream.edit",),
+        ),
         ({"delivery": {"endpoint_url": ENDPOINT, "endpoint_url_token": "rotated"}}, ("stream.edit",)),
         ({"delivery": {"endpoint_url": ENDPOINT, "authorization_header": "Bearer rotated"}}, ("stream.edit",)),
         ({"status": "paused"}, ("stream.pause",)),
