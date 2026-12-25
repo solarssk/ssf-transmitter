@@ -31,7 +31,10 @@ Use `--no-cov` because the application runs in the container, outside host pytes
 
 The [Upgrade rehearsal](../.github/workflows/upgrade-rehearsal.yml) workflow exercises
 the pinned v0.6.1 and candidate image manifests on native AMD64 and ARM64
-runners. The fixture creates a synthetic receiver, signing key, pending and
+runners. After the rehearsal, the existing HTTP E2E suite and graceful shutdown
+check run on fresh containers from the same immutable candidate on both native
+architectures. The workflow can also be dispatched with an explicit
+`candidate_image` digest instead of its PR default. The fixture creates a synthetic receiver, signing key, pending and
 blocked signed SETs, and an Apple grant with the old image. It starts the old
 service, copies the stopped database and key volumes, starts and restarts the
 candidate, then restores the matching backup into fresh volumes and starts
