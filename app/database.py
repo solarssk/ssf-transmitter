@@ -150,6 +150,15 @@ def _stored_token_is_undecryptable(stored_token: str, runtime_token: str) -> boo
     return bool(stored_token) and not runtime_token
 
 
+def _stored_token_would_move(stored_token: str, current_url: str, new_url: str, replacement: str | None) -> bool:
+    """Return True when a patch would take the stored receiver token to a different URL.
+
+    Check the stored value, not the runtime one: an undecryptable token reads as empty
+    but works again once its key is restored.
+    """
+    return bool(stored_token) and new_url != current_url and replacement is None
+
+
 def _create_file_exclusive(path: str, mode: int) -> None:
     """Create *path* with *mode* if it doesn't exist; raises FileExistsError otherwise.
 
@@ -492,6 +501,12 @@ async def update_stream(
 
         if not isinstance(events_requested, list):
             raise ValueError("events_requested must be a list when provided")
+
+        if _stored_token_would_move(row["endpoint_token"], stream.endpoint_url, endpoint_url, endpoint_token):
+            raise ValueError(
+                "Changing delivery.endpoint_url requires delivery.endpoint_url_token "
+                "(an empty string if the receiver uses none)"
+            )
 
         if (
             status == "enabled"

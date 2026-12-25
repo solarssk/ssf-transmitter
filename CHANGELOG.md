@@ -18,6 +18,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
 ### Security
 - Reject console configuration writes if the administrator session was revoked while receiving the request body.
 - Encrypt Apple SCIM grants in SQLite. Startup migrates existing credentials automatically. Back up the database and preserve the current key source. See [key management](docs/Key-Management.md#apple-scim-credentials) before rollback.
+- Stop `PATCH /ssf/streams` sending the stored receiver token to a new URL. While a token is stored, a request that changes `delivery.endpoint_url` must include `delivery.endpoint_url_token` (`""` if the new receiver uses none), otherwise it returns `400`. Update API clients that change only the URL. If a token already reached a host you do not trust, rotate it.
 
 ### Changed
 - Apply one settings revision per Apple SCIM run and reschedule on interval changes. Expose the next timer deadline in authenticated status. Stop sync when settings are invalid or unavailable.
