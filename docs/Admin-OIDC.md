@@ -274,9 +274,10 @@ cause refused sign-ins. Entries survive restarts and have no age limit.
 
 Nothing is added when a session expires or is replaced, when a request is
 stopped by the rate limit, when the provider cannot be reached as a sign-in
-starts, or for a [test of new sign-in settings](#change-or-recover-sign-in).
-If a sign-in or sign-out cannot be recorded, it still happens and the service
-logs a warning.
+starts, or for a [test of new sign-in settings](#change-or-recover-sign-in)
+that is still pending when the provider returns. An expired test is recorded as
+`signin_failed`, like any other expired sign-in. If a sign-in or sign-out cannot
+be recorded, it still happens and the service logs a warning.
 
 The address is the client address Uvicorn reports. Behind a reverse proxy it is
 right only when `SSF_FORWARDED_ALLOW_IPS` lists that proxy; with `*`, a client
