@@ -388,8 +388,17 @@ async def _audit_management(db: aiosqlite.Connection, fields: list[str]) -> None
 _STATUS_AUDIT_KEYS = {"enabled": "stream.resume", "paused": "stream.pause", "disabled": "stream.disable"}
 
 
+async def _pending_count(db: aiosqlite.Connection, stream_id: str) -> int:
+    rows = list(
+        await db.execute_fetchall(
+            "SELECT COUNT(*) FROM set_outbox WHERE stream_id = ? AND status = 'pending'", (stream_id,)
+        )
+    )
+    return rows[0][0]
+
+
 def _patch_audit_fields(
-    before: Stream, after: Stream, *, stored_token: str, replacement: str | None, had_pending: bool
+    before: Stream, after: Stream, *, stored_token: str, replacement: str | None, dropped_pending: bool
 ) -> list[str]:
     """Name what a PATCH changed or dropped. A PATCH that did neither records nothing."""
     # An undecryptable token reads as empty, so replacing it is a change even with an empty value.
@@ -405,8 +414,8 @@ def _patch_audit_fields(
         fields.append("stream.edit")
     if after.status != before.status:
         fields.append(_STATUS_AUDIT_KEYS[after.status])
-    # Staying disabled still drops the deliveries that a blocked retry put back in the queue.
-    if not fields and after.status == "disabled" and had_pending:
+    # A PATCH that changes no setting can still drop queued deliveries.
+    if dropped_pending and not fields:
         fields.append("queue.discard_pending")
     return fields
 
@@ -526,11 +535,7 @@ async def update_stream(
             return None
 
         stream = _row_to_stream(row)
-        had_pending = from_management_api and bool(
-            await db.execute_fetchall(
-                "SELECT 1 FROM set_outbox WHERE stream_id = ? AND status = 'pending' LIMIT 1", (stream.stream_id,)
-            )
-        )
+        pending_before = await _pending_count(db, stream.stream_id) if from_management_api else 0
         delivery = payload.get("delivery") or {}
         endpoint_url = delivery.get("endpoint_url") or payload.get("endpoint_url") or stream.endpoint_url
         endpoint_token = _replacement_endpoint_token(payload)
@@ -580,7 +585,11 @@ async def update_stream(
         fields = None
         if from_management_api:
             fields = _patch_audit_fields(
-                stream, updated, stored_token=row["endpoint_token"], replacement=endpoint_token, had_pending=had_pending
+                stream,
+                updated,
+                stored_token=row["endpoint_token"],
+                replacement=endpoint_token,
+                dropped_pending=pending_before > await _pending_count(db, stream.stream_id),
             )
         await _commit_stream(db, edit, fields)
 

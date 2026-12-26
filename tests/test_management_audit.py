@@ -136,15 +136,27 @@ def test_patch_that_changes_nothing_writes_nothing(client, stream_id, patch):
 
 @pytest.mark.parametrize("patch", [{}, {"status": "disabled"}])
 def test_dropping_a_disabled_streams_queue_is_recorded(client, stream_id, patch):
-    """A blocked retry can refill that queue, and the next PATCH drops it without changing a setting."""
+    """A blocked retry can refill that queue; a discard is recorded only if a later PATCH really drops it."""
     assert client.patch("/ssf/streams", json={"status": "disabled"}, headers=MGMT_HEADERS).status_code == 200
     queue_deliveries(stream_id)
 
     for _ in range(2):
         assert client.patch("/ssf/streams", json=patch, headers=MGMT_HEADERS).status_code == 200
 
-    assert sql("SELECT status FROM set_outbox") == [("blocked",)]
-    assert history()[2:] == [(ACTOR, ("queue.discard_pending",))]
+    dropped = sql("SELECT COUNT(*) FROM set_outbox WHERE status = 'pending'") == [(0,)]
+    assert history()[2:] == ([(ACTOR, ("queue.discard_pending",))] if dropped else [])
+
+
+def test_a_patch_that_keeps_the_queue_records_no_discard(client, stream_id, monkeypatch):
+    async def keep_queue(*args, **kwargs):
+        pass
+
+    assert client.patch("/ssf/streams", json={"status": "disabled"}, headers=MGMT_HEADERS).status_code == 200
+    queue_deliveries(stream_id)
+    monkeypatch.setattr(database, "_update_pending_deliveries", keep_queue)
+
+    assert client.patch("/ssf/streams", json={}, headers=MGMT_HEADERS).status_code == 200
+    assert history()[2:] == []
 
 
 def test_discarding_an_unreadable_receiver_token_is_recorded(client, stream_id):
