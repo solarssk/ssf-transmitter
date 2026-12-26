@@ -64,9 +64,25 @@ def stream_operation_lock() -> asyncio.Lock:
     return _stream_write_lock
 
 
+def effective_events(events_requested: list[str]) -> list[str]:
+    """An empty legacy filter selects all. Unknown-only requests select none."""
+    if not events_requested:
+        return sorted(SUPPORTED_EVENT_URIS)
+    return [uri for uri in events_requested if uri in SUPPORTED_EVENT_URIS]
+
+
+def queue_target(aud: str, endpoint_url: str, events_requested: list[str]) -> tuple[str, str, frozenset[str]]:
+    """Identify what a queued SET is bound to: its audience, endpoint URL and effective filter.
+
+    The receiver token is deliberately left out. It is a credential that the signed
+    SET does not contain, so pending deliveries survive a token replacement.
+    """
+    return aud, endpoint_url, frozenset(effective_events(events_requested))
+
+
 @dataclass(frozen=True)
 class Stream:
-    """An active or paused SSF push stream stored in SQLite."""
+    """An SSF push stream stored in SQLite."""
 
     stream_id: str
     aud: str
@@ -78,10 +94,18 @@ class Stream:
 
     @property
     def events_delivered(self) -> list[str]:
-        """An empty legacy filter selects all. Unknown-only requests select none."""
-        if not self.events_requested:
-            return sorted(SUPPORTED_EVENT_URIS)
-        return [uri for uri in self.events_requested if uri in SUPPORTED_EVENT_URIS]
+        """Event types this stream delivers."""
+        return effective_events(self.events_requested)
+
+    @property
+    def queue_target(self) -> tuple[str, str, frozenset[str]]:
+        """What pending deliveries for this stream must still match."""
+        return queue_target(self.aud, self.endpoint_url, self.events_requested)
+
+    @property
+    def accepts_events(self) -> bool:
+        """SSF 1.0 §8.1.2.1: a paused stream holds events for later, a disabled one does not."""
+        return self.status in ("enabled", "paused")
 
 
 @dataclass(frozen=True)
@@ -393,14 +417,50 @@ class ConsoleEdit:
         await audit_change(db, self.authority.actor.subject, ["stream." + self.action], int(time.time()))
 
 
-async def _commit_stream(db: aiosqlite.Connection, edit: ConsoleEdit | None) -> None:
+async def _audit_management(db: aiosqlite.Connection, fields: list[str]) -> None:
+    """Record a management API change inside the caller's transaction."""
+    from app.runtime_settings import audit_management_change
+
+    await audit_management_change(db, fields, int(time.time()))
+
+
+# The console's receiver action names. Only the management API can also disable a stream.
+_STATUS_AUDIT_KEYS = {"enabled": "stream.resume", "paused": "stream.pause", "disabled": "stream.disable"}
+
+
+def _patch_audit_fields(before: Stream, after: Stream, *, stored_token: str, replacement: str | None) -> list[str]:
+    """Name what a PATCH changed. It drops queued deliveries only along with such a change."""
+    # An undecryptable token reads as empty, so replacing it is a change even with an empty value.
+    token_changed = after.endpoint_token != before.endpoint_token or (
+        replacement is not None and _stored_token_is_undecryptable(stored_token, before.endpoint_token)
+    )
+    fields = []
+    if token_changed or (after.aud, after.endpoint_url, after.events_requested) != (
+        before.aud,
+        before.endpoint_url,
+        before.events_requested,
+    ):
+        fields.append("stream.edit")
+    if after.status != before.status:
+        fields.append(_STATUS_AUDIT_KEYS[after.status])
+    return fields
+
+
+async def _commit_stream(
+    db: aiosqlite.Connection, edit: ConsoleEdit | None, management_fields: list[str] | None = None
+) -> None:
+    """Commit a stream change with its audit entry. Console edits record theirs beforehand."""
     if edit:
         await edit.authority.commit(db)
-    else:
-        await db.commit()
+        return
+    if management_fields:
+        await _audit_management(db, management_fields)
+    await db.commit()
 
 
-async def save_stream(stream: Stream, *, require_empty: bool = False, edit: ConsoleEdit | None = None) -> None:
+async def save_stream(
+    stream: Stream, *, require_empty: bool = False, edit: ConsoleEdit | None = None, from_management_api: bool = False
+) -> None:
     """Atomically replace the stored stream with an already prepared candidate."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
         await db.execute(_BEGIN_IMMEDIATE)
@@ -428,7 +488,7 @@ async def save_stream(stream: Stream, *, require_empty: bool = False, edit: Cons
                 stream.created_at,
             ),
         )
-        await _commit_stream(db, edit)
+        await _commit_stream(db, edit, ["stream.register"] if from_management_api else None)
 
     logger.info(
         "Created SSF stream stream_id=%s aud=%s status=%s",
@@ -470,12 +530,17 @@ async def get_stream_by_id(stream_id: str) -> Stream | None:
 
 
 async def _update_pending_deliveries(
-    db: aiosqlite.Connection, stream: Stream, status: str, delivery_configuration_changed: bool
+    db: aiosqlite.Connection, stream: Stream, status: str, *, target_changed: bool, token_changed: bool
 ) -> None:
-    """Apply queue changes in the stream transaction. Pausing alone preserves pending SETs."""
-    if delivery_configuration_changed or status == "disabled":
+    """Apply queue changes in the stream transaction. Pausing or replacing the token preserves pending SETs.
+
+    Disabling discards them on the change of status only, so a later edit of a disabled
+    stream keeps the deliveries an operator has requeued.
+    """
+    if target_changed or (status == "disabled" and stream.status != "disabled"):
         await db.execute("DELETE FROM set_outbox WHERE stream_id = ? AND status = 'pending'", (stream.stream_id,))
-    elif status == "enabled" and stream.status != "enabled":
+    elif token_changed or (status == "enabled" and stream.status != "enabled"):
+        # Retry now: waiting out a backoff earned with the old token or before a resume has no point.
         await db.execute(
             "UPDATE set_outbox SET next_attempt_at = 0 WHERE stream_id = ? AND status = 'pending'",
             (stream.stream_id,),
@@ -483,7 +548,11 @@ async def _update_pending_deliveries(
 
 
 async def update_stream(
-    payload: dict[str, Any], *, expected_id: str | None = None, edit: ConsoleEdit | None = None
+    payload: dict[str, Any],
+    *,
+    expected_id: str | None = None,
+    edit: ConsoleEdit | None = None,
+    from_management_api: bool = False,
 ) -> Stream | None:
     """Update fields on the existing stream; returns None if no stream exists."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
@@ -518,13 +587,13 @@ async def update_stream(
                 "Receiver endpoint token cannot be decrypted — supply delivery.endpoint_url_token before enabling"
             )
 
-        delivery_configuration_changed = (
-            aud != stream.aud
-            or endpoint_url != stream.endpoint_url
-            or runtime_endpoint_token != stream.endpoint_token
-            or events_requested != stream.events_requested
+        await _update_pending_deliveries(
+            db,
+            stream,
+            status,
+            target_changed=queue_target(aud, endpoint_url, events_requested) != stream.queue_target,
+            token_changed=runtime_endpoint_token != stream.endpoint_token,
         )
-        await _update_pending_deliveries(db, stream, status, delivery_configuration_changed)
 
         await db.execute(
             """
@@ -534,17 +603,22 @@ async def update_stream(
             """,
             (aud, endpoint_url, stored_endpoint_token, json.dumps(events_requested), status, stream.stream_id),
         )
-        await _commit_stream(db, edit)
+        updated = Stream(
+            stream.stream_id,
+            aud,
+            endpoint_url,
+            runtime_endpoint_token,
+            events_requested,
+            status,
+            stream.created_at,
+        )
+        fields = None
+        if from_management_api:
+            fields = _patch_audit_fields(
+                stream, updated, stored_token=row["endpoint_token"], replacement=endpoint_token
+            )
+        await _commit_stream(db, edit, fields)
 
-    updated = Stream(
-        stream.stream_id,
-        aud,
-        endpoint_url,
-        runtime_endpoint_token,
-        events_requested,
-        status,
-        stream.created_at,
-    )
     logger.info(
         "Updated SSF stream stream_id=%s aud=%s status=%s",
         sanitize_for_log(updated.stream_id),
@@ -554,15 +628,17 @@ async def update_stream(
     return updated
 
 
-async def delete_stream() -> bool:
+async def delete_stream(*, from_management_api: bool = False) -> bool:
     """Delete the current stream; returns True if a stream was deleted, False if none existed."""
     stream = await get_first_stream()
     if not stream:
         return False
-    return await delete_stream_by_id(stream.stream_id)
+    return await delete_stream_by_id(stream.stream_id, from_management_api=from_management_api)
 
 
-async def delete_stream_by_id(stream_id: str, *, edit: ConsoleEdit | None = None) -> bool:
+async def delete_stream_by_id(
+    stream_id: str, *, edit: ConsoleEdit | None = None, from_management_api: bool = False
+) -> bool:
     """Delete a specific stream by ID; returns True if deleted, False if not found."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
         await db.execute(_BEGIN_IMMEDIATE)
@@ -571,7 +647,8 @@ async def delete_stream_by_id(stream_id: str, *, edit: ConsoleEdit | None = None
         cursor = await db.execute("DELETE FROM streams WHERE stream_id = ?", (stream_id,))
         if cursor.rowcount > 0:
             await db.execute("DELETE FROM set_outbox WHERE stream_id = ? AND status = 'pending'", (stream_id,))
-        await _commit_stream(db, edit)
+        record = from_management_api and cursor.rowcount > 0
+        await _commit_stream(db, edit, ["stream.delete"] if record else None)
         deleted = cursor.rowcount > 0
     if deleted:
         logger.info("Deleted SSF stream stream_id=%s", sanitize_for_log(stream_id))
@@ -579,7 +656,7 @@ async def delete_stream_by_id(stream_id: str, *, edit: ConsoleEdit | None = None
 
 
 async def enqueue_outbox(deliveries: list[tuple[Stream, dict[str, Any]]]) -> int:
-    """Atomically persist encrypted deliveries if each stream is still unchanged and enabled."""
+    """Atomically persist encrypted deliveries if each stream is unchanged and still accepts events."""
     if not deliveries:
         return 0
     now = int(time.time())
@@ -592,7 +669,7 @@ async def enqueue_outbox(deliveries: list[tuple[Stream, dict[str, Any]]]) -> int
             if row is None:
                 raise StreamChangedError("Stream no longer exists")
             current = _row_to_stream(row)
-            if current != stream or current.status != "enabled":
+            if current != stream or not current.accepts_events:
                 raise StreamChangedError("Stream changed before delivery could be queued")
 
         cursor = await db.execute("SELECT COUNT(*) FROM set_outbox")
@@ -694,9 +771,10 @@ async def cancel_outbox_item(item_id: int) -> None:
         await db.commit()
 
 
-async def requeue_blocked_outbox() -> int:
+async def requeue_blocked_outbox(*, from_management_api: bool = False) -> int:
     """Make blocked deliveries retryable after an operator restores the encryption key."""
     async with aiosqlite.connect(settings.database_path) as db:
+        await db.execute(_BEGIN_IMMEDIATE)
         cursor = await db.execute(
             """
             UPDATE set_outbox
@@ -705,22 +783,30 @@ async def requeue_blocked_outbox() -> int:
             """,
             (int(time.time()),),
         )
+        if from_management_api and cursor.rowcount:
+            await _audit_management(db, ["queue.retry_blocked"])
         await db.commit()
     return cursor.rowcount
 
 
-async def delete_blocked_outbox() -> int:
+async def delete_blocked_outbox(*, from_management_api: bool = False) -> int:
     """Discard blocked deliveries that an operator has decided cannot be recovered."""
     async with aiosqlite.connect(settings.database_path) as db:
+        await db.execute(_BEGIN_IMMEDIATE)
         cursor = await db.execute("DELETE FROM set_outbox WHERE status = 'blocked'")
+        if from_management_api and cursor.rowcount:
+            await _audit_management(db, ["queue.discard_blocked"])
         await db.commit()
     return cursor.rowcount
 
 
-async def delete_pending_outbox() -> int:
+async def delete_pending_outbox(*, from_management_api: bool = False) -> int:
     """Discard all pending deliveries when an operator explicitly chooses data loss."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
+        await db.execute(_BEGIN_IMMEDIATE)
         cursor = await db.execute("DELETE FROM set_outbox WHERE status = 'pending'")
+        if from_management_api and cursor.rowcount:
+            await _audit_management(db, ["queue.discard_pending"])
         await db.commit()
     return cursor.rowcount
 

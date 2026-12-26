@@ -135,8 +135,9 @@ def _check_stored_streams_allowlist() -> bool:
 
 
 def quarantine_undecryptable_receiver_tokens() -> None:
-    """Pause streams whose encrypted receiver tokens cannot be decrypted.
+    """Pause enabled streams whose encrypted receiver tokens cannot be decrypted.
 
+    A disabled stream stays disabled: a paused one would start storing events again.
     Call after ``init_db()`` so the ``streams`` table exists. Startup must
     remain available so operators can re-register the stream through the
     management API after rotating the token encryption key.
@@ -153,18 +154,17 @@ def quarantine_undecryptable_receiver_tokens() -> None:
             if con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='streams'").fetchone() is None:
                 return
 
-            rows = con.execute("SELECT stream_id, endpoint_token FROM streams").fetchall()
+            rows = con.execute("SELECT stream_id, endpoint_token, status FROM streams").fetchall()
             failures: list[str] = []
-            for stream_id, endpoint_token in rows:
+            disabled: list[str] = []
+            for stream_id, endpoint_token, status in rows:
                 if not endpoint_token:
                     continue
                 try:
                     decrypt_token(endpoint_token)
                 except TokenDecryptionError:
-                    failures.append(stream_id)
-
-            if not failures:
-                return
+                    affected = disabled if status == "disabled" else failures
+                    affected.append(stream_id)
 
             con.executemany(
                 "UPDATE streams SET status = 'paused' WHERE stream_id = ?",
@@ -176,6 +176,17 @@ def quarantine_undecryptable_receiver_tokens() -> None:
             "%s Receiver tokens        failed to validate/decrypt stored endpoint tokens during startup",
             _WARN,
         )
+        return
+
+    if disabled:
+        logger.warning(
+            "%s Receiver tokens        %d disabled stream(s) have undecryptable endpoint tokens: %s — "
+            "supply delivery.endpoint_url_token before enabling",
+            _WARN,
+            len(disabled),
+            ", ".join(disabled),
+        )
+    if not failures:
         return
 
     logger.warning(
