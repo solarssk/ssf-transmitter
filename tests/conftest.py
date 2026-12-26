@@ -44,6 +44,16 @@ def mock_push_verification_set(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def mock_push_stream_updated_set(monkeypatch):
+    """Prevent real outbound HTTP when a test pauses, disables or re-enables a stream."""
+
+    async def _always_ok(stream) -> bool:
+        return True
+
+    monkeypatch.setattr("app.routes.streams.push_stream_updated_set", _always_ok)
+
+
+@pytest.fixture(autouse=True)
 def mock_dns_resolve(monkeypatch, request):
     """Return a public IP for all DNS lookups so SSRF validation passes in tests.
 
