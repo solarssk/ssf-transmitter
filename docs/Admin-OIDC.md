@@ -4,7 +4,8 @@ The console is optional and currently in beta. Leave `SSF_ADMIN_ENABLED` unset o
 admin routes unregistered and the existing Apple authorization flow unchanged.
 Use a separate test deployment and dedicated receiver or Apple test account before enabling write actions against an existing integration.
 Both roles can check service health and recent operations. Administrators can
-manage the SSF receiver, webhook, directory sync and console sign-in.
+manage the SSF receiver, webhook, directory sync and console sign-in, and
+[see and end console sessions](#sessions-and-sign-in-history).
 The service never returns stored secrets to the browser.
 
 ## Configure Authentik
@@ -82,7 +83,8 @@ time and then by sign-in order within a second. The worker prunes subject and
 timing records older than five minutes on each verified callback. If 1,024 distinct
 subjects fill this history, pending sign-ins must restart so forgotten decisions
 cannot be reversed by delayed callbacks. Group changes at the provider
-are not pushed to the service. Restart to invalidate all sessions immediately.
+are not pushed to the service. To apply one now,
+[end the sessions](#end-sessions) it affects, or restart to invalidate all of them.
 The browser receives only opaque Secure, HttpOnly, SameSite=Lax host cookies
 and a CSRF value for actions. The service discards provider tokens after validation.
 
@@ -224,10 +226,74 @@ test; use the receiver and webhook tests for that.
 Enable JavaScript for the overview. Preserve the console's per-response Content Security Policy through the proxy.
 The guide uses local Tabler components and icons. It requires no CDN or additional service.
 
+## Sessions and sign-in history
+
+Administrators can see who is signed in, end sessions and review sign-ins.
+There is no console screen for this yet: use the
+[admin routes](API.md#console-sessions-and-sign-in-history) with your console
+session. Viewers cannot; `GET /admin/session` tells each operator only when
+their own session expires.
+
+### Active sessions
+
+Each session shows the display name from the ID token (`name`, else
+`preferred_username`), the same pseudonymous operator ID as the configuration
+audit, role, sign-in time, last request, expiry, address and browser (the
+`User-Agent` header, cut to 256 characters). The name stays in memory with the
+session and is never stored or logged. A random handle identifies the session
+and cannot be used to sign in.
+
+### End sessions
+
+End one other session or all other sessions; sign out to end your own. The
+ended browser is rejected from its next request, a change it has not yet
+committed is not applied, and a sign-in the same operator had already started is
+refused. Requests already sent to Apple or the receiver cannot be recalled.
+
+This does not block the user. While they stay in a console group, an active
+Authentik session can sign them straight back in. To block access, remove them
+from the group first, then end their sessions.
+
+Each action adds one audit entry, `session.end` or `session.end_others`, in the
+same transaction. If it cannot be written, no session is ended and the request
+returns 503; restart the service to end every session. As with other audit
+entries, reload an open **Directory sync** form before saving or syncing.
+
+### Sign-in history
+
+| Result | Meaning |
+|---|---|
+| `signed_in` | A session was created. |
+| `signed_out` | The operator signed out. |
+| `ended` | An administrator ended the session. |
+| `denied` | The identity was verified but has no console group. |
+| `signin_failed` | The callback was rejected: an expired or unknown sign-in, a provider error, failed token checks or no free session slot. |
+
+An entry holds the time, result, operator ID, role, address and browser. There
+is no ID when no identity was verified and no role when none was granted.
+SQLite keeps the latest 500 `denied` and `signin_failed` entries and,
+separately, the latest 500 others, because anyone who can reach the console can
+cause refused sign-ins. Entries survive restarts and have no age limit. They are
+listed in the order they were saved, so a session ended the moment it was created
+can show `signed_in` as newer than `ended`. The session list shows who is signed
+in now.
+
+Nothing is added when a session expires or is replaced, when a request is
+stopped by the rate limit, when the provider cannot be reached as a sign-in
+starts, or for a [test of new sign-in settings](#change-or-recover-sign-in)
+that is still pending when the provider returns. An expired test is recorded as
+`signin_failed`, like any other expired sign-in. If a sign-in or sign-out cannot
+be recorded, it still happens and the service logs a warning.
+
+The address is the client address Uvicorn reports. Behind a reverse proxy it is
+right only when `SSF_FORWARDED_ALLOW_IPS` lists that proxy; with `*`, a client
+can choose it. See [Configuration](Configuration.md).
+
 ## Disable or roll back
 
 Set `SSF_ADMIN_ENABLED=false` and restart. This also restores the original
 browser entry point at `/apple-scim/authorize`. Restrict access to that route
 at the proxy before disabling the console. No new database migration is needed
-for console login. Follow the [Apple credential rollback guide](Key-Management.md#apple-scim-credentials)
+for console login, and older images ignore the sign-in history table. Follow the
+[Apple credential rollback guide](Key-Management.md#apple-scim-credentials)
 if reverting to an older image.

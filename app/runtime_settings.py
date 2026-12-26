@@ -171,11 +171,15 @@ def preview(current: Snapshot, changes: dict[str, object]) -> Snapshot:
         raise ValueError("Invalid SCIM settings") from None
 
 
+def actor_digest(actor: str) -> str:
+    """The pseudonym of a console operator, the same in the audit log and the session views."""
+    key = settings.pii_pepper or settings.ssf_management_token
+    return hmac.new(key.encode(), b"settings-audit\0" + actor.encode(), hashlib.sha256).hexdigest()
+
+
 async def audit_change(db: aiosqlite.Connection, actor: str, fields: list[str], now: int) -> int:
     """Record a console operator's change under a pseudonym, in the caller's transaction."""
-    key = settings.pii_pepper or settings.ssf_management_token
-    digest = hmac.new(key.encode(), b"settings-audit\0" + actor.encode(), hashlib.sha256).hexdigest()
-    return await _append_audit(db, digest, fields, now)
+    return await _append_audit(db, actor_digest(actor), fields, now)
 
 
 async def audit_management_change(db: aiosqlite.Connection, fields: list[str], now: int) -> int:
