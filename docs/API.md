@@ -220,7 +220,7 @@ Deleting the stream, or changing its audience, endpoint URL or event filter, can
 
 Replacing only the receiver token keeps pending deliveries. The signed SET does not contain the token, so they are sent with the new one without waiting out their retry backoff. Blocked deliveries can be retried with it too.
 
-If the new token belongs to a different receiver account behind the same URL and audience, queued events would reach that account. Set the stream to `disabled`, discard what is left with `DELETE /ssf/delivery/pending` and `DELETE /ssf/delivery/blocked`, then replace the token and enable the stream. Pausing is not enough, because a paused stream keeps queuing new events.
+If the new token belongs to a different receiver account behind the same URL and audience, queued events would reach that account. Set the stream to `disabled`, then discard what is left in this order: `DELETE /ssf/delivery/blocked` first, `DELETE /ssf/delivery/pending` second. In the reverse order, a retry that runs between the two calls moves blocked deliveries to pending after pending ones were discarded, and they survive. Then replace the token and enable the stream. Pausing is not enough, because a paused stream keeps queuing new events.
 
 ### `GET /ssf/delivery/status`
 

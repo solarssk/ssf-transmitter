@@ -227,7 +227,7 @@ try{
   await expectText("consequence","3 pending deliveries stay queued.");
   await expectText("consequence","register again instead");await click("cancel");
   await edit("audience","other");await submit("receiver-form");
-  await expectText("consequence","This may discard 3 pending deliveries.");await click("cancel");
+  await expectText("consequence","A change of audience, URL or events discards 3 pending deliveries.");await click("cancel");
   await js("document.querySelector('#receiver-form [data-discard]').click()");
   data.receiver.pending=0;await click("refresh");await wait("!"+element("refresh")+".disabled");
   await click("verify");await expectText("receiver-result","Test SET accepted");
