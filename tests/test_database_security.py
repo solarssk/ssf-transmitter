@@ -326,6 +326,143 @@ def test_patch_can_clear_receiver_token_with_empty_string(client: TestClient):
     assert stored == ""
 
 
+# ---------------------------------------------------------------------------
+# A stored receiver token never moves to another URL
+# ---------------------------------------------------------------------------
+
+RECEIVER_URL = "https://receiver.example.test/events"
+OTHER_URL = "https://other.example.test/collect"
+
+
+@pytest.fixture
+def pushed(monkeypatch):
+    """Record the URL and Authorization header of every SET push; the receiver accepts all."""
+    import httpx
+
+    sent: list[tuple[str, str | None]] = []
+
+    async def _post(self, url, *, headers, **kwargs):
+        sent.append((url, headers.get("Authorization")))
+        return httpx.Response(202)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _post)
+    return sent
+
+
+def _stored_stream() -> tuple[str, str, str]:
+    import sqlite3
+    from contextlib import closing
+
+    from app.config import settings
+
+    with closing(sqlite3.connect(settings.database_path)) as con:
+        return con.execute("SELECT endpoint_url, endpoint_token, status FROM streams").fetchone()
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+def test_patch_rejects_new_url_without_receiver_token(client: TestClient, pushed, by_id: bool):
+    """The whole PATCH is refused: URL, status and pending deliveries stay as they were."""
+    import sqlite3
+    from contextlib import closing
+
+    from app.config import settings
+
+    stream_id = _create_stream(client, token="old-receiver-token")["stream_id"]
+    before = _stored_stream()
+    with closing(sqlite3.connect(settings.database_path)) as con, con:
+        con.execute(
+            "INSERT INTO set_outbox (stream_id, payload, created_at, next_attempt_at) VALUES (?, 'x', 0, 9999999999)",
+            (stream_id,),
+        )
+
+    resp = client.patch(
+        f"/ssf/streams/{stream_id}" if by_id else "/ssf/streams",
+        json={"status": "paused", "delivery": {"endpoint_url": OTHER_URL}},
+        headers=MGMT_HEADERS,
+    )
+
+    assert resp.status_code == 400
+    assert "endpoint_url_token" in resp.json()["detail"]
+    assert _stored_stream() == before
+    with closing(sqlite3.connect(settings.database_path)) as con:
+        assert con.execute("SELECT COUNT(*) FROM set_outbox WHERE stream_id = ?", (stream_id,)).fetchone() == (1,)
+    assert client.post("/ssf/verification", headers=MGMT_HEADERS).status_code == 202
+    assert pushed == [(RECEIVER_URL, "Bearer old-receiver-token")]
+
+
+@pytest.mark.parametrize(
+    "credential", [{"endpoint_url_token": "new-token"}, {"authorization_header": "Bearer new-token"}]
+)
+def test_patch_new_url_with_token_sends_only_that_token(client: TestClient, pushed, credential: dict):
+    _create_stream(client, token="old-receiver-token")
+
+    delivery = {"endpoint_url": OTHER_URL, **credential}
+    resp = client.patch("/ssf/streams", json={"delivery": delivery}, headers=MGMT_HEADERS)
+
+    assert resp.status_code == 200
+    assert client.post("/ssf/verification", headers=MGMT_HEADERS).status_code == 202
+    assert pushed == [(OTHER_URL, "Bearer new-token")]
+
+
+@pytest.mark.parametrize("credential", [{"endpoint_url_token": ""}, {"authorization_header": ""}])
+def test_patch_new_url_with_empty_token_drops_the_stored_one(client: TestClient, pushed, credential: dict):
+    _create_stream(client, token="old-receiver-token")
+
+    delivery = {"endpoint_url": OTHER_URL, **credential}
+    resp = client.patch("/ssf/streams", json={"delivery": delivery}, headers=MGMT_HEADERS)
+
+    assert resp.status_code == 200
+    assert _stored_stream()[:2] == (OTHER_URL, "")
+    assert client.post("/ssf/verification", headers=MGMT_HEADERS).status_code == 202
+    assert pushed == [(OTHER_URL, None)]
+
+
+def test_patch_same_url_keeps_receiver_token(client: TestClient, pushed):
+    _create_stream(client, token="old-receiver-token")
+    before = _stored_stream()
+
+    resp = client.patch("/ssf/streams", json={"delivery": {"endpoint_url": RECEIVER_URL}}, headers=MGMT_HEADERS)
+
+    assert resp.status_code == 200
+    assert _stored_stream() == before
+    assert client.post("/ssf/verification", headers=MGMT_HEADERS).status_code == 202
+    assert pushed == [(RECEIVER_URL, "Bearer old-receiver-token")]
+
+
+def test_patch_new_url_needs_no_token_when_none_is_stored(client: TestClient, pushed):
+    _create_stream(client, token="")
+
+    resp = client.patch("/ssf/streams", json={"delivery": {"endpoint_url": OTHER_URL}}, headers=MGMT_HEADERS)
+
+    assert resp.status_code == 200
+    assert client.post("/ssf/verification", headers=MGMT_HEADERS).status_code == 202
+    assert pushed == [(OTHER_URL, None)]
+
+
+def test_patch_does_not_move_undecryptable_token_to_new_url(client: TestClient, monkeypatch):
+    """The token reads as empty now, but would be sent again once its key is restored."""
+    import dataclasses
+
+    from app.config import settings as real_settings
+
+    _create_stream(client, token="old-receiver-token")
+    monkeypatch.setattr(
+        "app.crypto.settings",
+        dataclasses.replace(
+            real_settings,
+            ssf_token_encryption_key=None,
+            ssf_management_token="different_management_token_min_32_chars_12",
+        ),
+    )
+    assert client.patch("/ssf/streams", json={"status": "paused"}, headers=MGMT_HEADERS).status_code == 200
+    before = _stored_stream()
+
+    resp = client.patch("/ssf/streams", json={"delivery": {"endpoint_url": OTHER_URL}}, headers=MGMT_HEADERS)
+
+    assert resp.status_code == 400
+    assert _stored_stream() == before
+
+
 def test_legacy_plaintext_token_decrypt_fallback():
     """Pre-upgrade plaintext tokens are returned as-is when Fernet decrypt fails."""
     from app.crypto import decrypt_token
