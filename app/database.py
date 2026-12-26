@@ -480,8 +480,12 @@ async def get_stream_by_id(stream_id: str) -> Stream | None:
 async def _update_pending_deliveries(
     db: aiosqlite.Connection, stream: Stream, status: str, *, target_changed: bool, token_changed: bool
 ) -> None:
-    """Apply queue changes in the stream transaction. Pausing or replacing the token preserves pending SETs."""
-    if target_changed or status == "disabled":
+    """Apply queue changes in the stream transaction. Pausing or replacing the token preserves pending SETs.
+
+    Disabling discards them on the change of status only, so a later edit of a disabled
+    stream keeps the deliveries an operator has requeued.
+    """
+    if target_changed or (status == "disabled" and stream.status != "disabled"):
         await db.execute("DELETE FROM set_outbox WHERE stream_id = ? AND status = 'pending'", (stream.stream_id,))
     elif token_changed or (status == "enabled" and stream.status != "enabled"):
         # Retry now: waiting out a backoff earned with the old token or before a resume has no point.

@@ -23,6 +23,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
 - Apply one settings revision per Apple SCIM run and reschedule on interval changes. Expose the next timer deadline in authenticated status. Stop sync when settings are invalid or unavailable.
 - Duplicate stream registration returns 409. Update existing streams with PATCH. Disabling a stream clears pending deliveries. Pause it to hold the queue.
 - A paused stream now stores new security events, including subject email addresses, until it is enabled or they are discarded. Use `disabled` to stop collecting them. See [stream status and queued events](docs/API.md#stream-status-and-queued-events).
+- Startup quarantine pauses only enabled streams. A disabled stream with an undecryptable receiver token stays disabled, so it does not start storing events.
 - Stop advertising unsupported subject operations and return 501 on the old routes. Ignore unsupported requested events when computing delivery.
 - Check SSF, signed SETs, delivery receipts and SCIM contracts in the CI test job.
 

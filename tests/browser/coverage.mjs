@@ -224,7 +224,8 @@ try{
   // Only a change of destination, audience or events threatens the queue.
   data.receiver.pending=3;await click("refresh");await wait("!"+element("refresh")+".disabled");
   await edit("token","replacement-token");await submit("receiver-form");
-  await expectText("consequence","3 pending deliveries stay queued.");await click("cancel");
+  await expectText("consequence","3 pending deliveries stay queued.");
+  await expectText("consequence","register again instead");await click("cancel");
   await edit("audience","other");await submit("receiver-form");
   await expectText("consequence","This may discard 3 pending deliveries.");await click("cancel");
   await js("document.querySelector('#receiver-form [data-discard]').click()");
