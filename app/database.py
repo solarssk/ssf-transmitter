@@ -631,7 +631,9 @@ async def _stop_notice(payload: dict[str, Any], expected_id: str | None, edit: C
             sanitize_for_log(stream.stream_id),
         )
         return None
-    return replace(stream, endpoint_token=token, status=updated.status)
+    # Typed for SonarCloud, which otherwise reads replace() as returning DataclassInstance (S5886).
+    notice: Stream = replace(stream, endpoint_token=token, status=updated.status)
+    return notice
 
 
 @asynccontextmanager
