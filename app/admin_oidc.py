@@ -14,8 +14,21 @@ import httpx
 import jwt
 from httpx_oauth.oauth2 import OAuth2
 
-from app.admin_sessions import Grants, Login
+from app.admin_sessions import Grants, Login, clean_label
 from app.config import Settings
+
+_MAX_NAME = 128
+
+
+@dataclass(frozen=True, repr=False)
+class Identity:
+    """What the console takes from a validated ID token."""
+
+    subject: str
+    groups: object
+    issued_at: int
+    # A label for the session list. Never stored or used to authorize.
+    name: str | None
 
 
 def _origin(url: str) -> str:
@@ -107,7 +120,7 @@ class Client:
             extras_params={"nonce": login.nonce},
         )
 
-    async def exchange(self, code: str, login: Login) -> tuple[str, object, int]:
+    async def exchange(self, code: str, login: Login) -> Identity:
         tokens = await self.oauth.get_access_token(code, self.provider.callback, code_verifier=login.verifier)
         token = tokens["id_token"]
         header = jwt.get_unverified_header(token)
@@ -134,4 +147,5 @@ class Client:
             raise ValueError("Invalid OIDC subject")
         if type(claims["iat"]) is not int:
             raise ValueError("Invalid OIDC issue time")
-        return claims["sub"], claims.get("groups"), claims["iat"]
+        name = clean_label(claims.get("name"), _MAX_NAME) or clean_label(claims.get("preferred_username"), _MAX_NAME)
+        return Identity(claims["sub"], claims.get("groups"), claims["iat"], name or None)

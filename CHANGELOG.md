@@ -10,6 +10,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
 ## [Unreleased]
 
 ### Added
+- Let console administrators list active sessions, end one or all others and review sign-ins through new [admin routes](docs/API.md#console-sessions-and-sign-in-history); there is no console screen for them yet. `/admin/session` also returns the session expiry. The sign-in history keeps the operator pseudonym, role, IP address and `User-Agent` in SQLite, while display names stay in memory. See [sessions and sign-in history](docs/Admin-OIDC.md#sessions-and-sign-in-history).
 - Recover blocked SETs or discard deliveries from the console with a queue snapshot, confirmation and redacted audit. Run Apple SCIM on demand with saved settings and see operation/cooldown status, startup preflight and public signing-key metadata.
 - Add a beta [setup guide](docs/Admin-OIDC.md#set-up-ssf) and console tabs for status, SSF streams, webhooks, deliveries, directory sync and OIDC. Administrators can test the receiver, monitor incoming requests, authorize Apple and verify login changes. Encrypted webhook and OIDC settings override deployment defaults. See the [recovery flags](docs/Admin-OIDC.md#change-or-recover-sign-in).
 - Add optional [OIDC console sign-in](docs/Admin-OIDC.md), administrator and viewer groups, local logout and session-bound Apple authorization. Leave disabled for the existing Apple flow. Omit query parameters from Uvicorn access logs.
