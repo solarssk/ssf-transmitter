@@ -212,19 +212,21 @@ The values follow [OpenID Shared Signals Framework 1.0, stream status](https://o
 | `paused` | Queued | Held, then sent oldest first once enabled |
 | `disabled` | Ignored | Discarded |
 
-Each change of status sends the receiver a [Stream Updated SET](#stream-updated-set).
+Changing the status that way sends the receiver a [Stream Updated SET](#stream-updated-set).
 
-Blocked deliveries are not pending, so `disabled` keeps them. `POST /ssf/delivery/retry-blocked` can still send them once the stream is enabled again; discard them with `DELETE /ssf/delivery/blocked` if they must not be sent.
+Pending deliveries are discarded when the status changes to `disabled`. Blocked deliveries are not pending, so they stay. `POST /ssf/delivery/retry-blocked` makes them pending again; on a disabled stream they wait until it is enabled, also across a token change. Discard them with `DELETE /ssf/delivery/blocked` if they must not be sent.
 
 A backlog drains in batches of up to 25, at least 5 seconds apart. A delivery that fails is retried later, so newer events can overtake it. SETs are signed when queued, so keep their signing key published until the backlog is empty.
 
 Deleting the stream, or changing its audience, endpoint URL or event filter, cancels pending deliveries, so a SET signed for one receiver is not sent to another. Listing the same events in another order, or naming every supported event instead of none, is not a change.
 
-Replacing only the receiver token keeps pending deliveries. The signed SET does not contain the token, so they are sent with the new one without waiting out their retry backoff. Blocked deliveries can be retried with it too. If the new token belongs to a different receiver account behind the same URL and audience, discard pending and blocked deliveries first.
+Replacing only the receiver token keeps pending deliveries. The signed SET does not contain the token, so they are sent with the new one without waiting out their retry backoff. Blocked deliveries can be retried with it too.
+
+If the new token belongs to a different receiver account behind the same URL and audience, queued events would reach that account. Set the stream to `disabled`, discard what is left with `DELETE /ssf/delivery/pending` and `DELETE /ssf/delivery/blocked`, then replace the token and enable the stream. Pausing is not enough, because a paused stream keeps queuing new events.
 
 ### Stream Updated SET
 
-SSF 1.0 ([§8.1.5](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-updated-event)) requires a transmitter that changes a stream's status on its own to tell the receiver. Every status change here comes from the operator, so each one sends a `stream-updated` SET with the new `status` and the stream ID in `sub_id`. It is sent even though it is not among the stream's events, and it omits the optional `reason`.
+SSF 1.0 ([§8.1.5](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-updated-event)) requires a transmitter that changes a stream's status on its own to tell the receiver. Apart from the startup pause noted below, every status change here comes from the operator and sends a `stream-updated` SET with the new `status` and the stream ID in `sub_id`. It is sent even though it is not among the stream's events, and it omits the optional `reason`.
 
 | Change | When it is sent |
 |---|---|

@@ -247,6 +247,8 @@ function receiverAction(action, values = {}) {
   let queued = "";
   if (pending && (retargets || action === "register" || action === "delete")) queued = " This may discard " + pending + " pending deliveries.";
   else if (pending && action === "edit") queued = " " + pending + " pending deliveries stay queued.";
+  // Queued SETs go out with whichever token is saved, so another account would receive them.
+  if (action === "edit" && values.token) queued += " If this token is for another receiver account, delete the stream and register again instead, or queued events can reach that account.";
   const lines = [values.endpoint ? new URL(values.endpoint).hostname : host];
   if (values.events) lines.push(values.events.length + " event types selected");
   const messages = {delete:"Stream deleted.",pause:"Stream paused."};

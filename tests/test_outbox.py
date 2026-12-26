@@ -618,6 +618,49 @@ async def test_events_queued_during_key_quarantine_are_sent_with_the_new_token(q
 
 
 @pytest.mark.anyio
+async def test_key_quarantine_leaves_a_disabled_stream_disabled(queued_stream, monkeypatch, caplog):
+    """Pausing it would start storing events the operator chose to drop."""
+    db_path, stream = queued_stream
+    await database.update_stream({"status": "disabled"})
+    monkeypatch.setattr(startup, "settings", replace(startup.settings, database_path=str(db_path)))
+    monkeypatch.setattr(crypto, "settings", replace(crypto.settings, ssf_token_encryption_key="replacement-key"))
+
+    startup.quarantine_undecryptable_receiver_tokens()
+
+    quarantined = await database.get_stream_by_id(stream.stream_id)
+    assert (quarantined.status, quarantined.endpoint_token) == ("disabled", "")
+    assert await _enqueue(quarantined) == 0
+    assert "1 disabled stream(s) have undecryptable endpoint tokens" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_token_change_on_a_disabled_stream_keeps_the_requeued_delivery(queued_stream, monkeypatch):
+    """Disabling discards the queue once; a later edit must not drop what the operator requeued."""
+    _, stream = queued_stream
+    await _enqueue(stream)
+    push = AsyncMock(side_effect=[outbox.ReceiverRejectedSET("authentication_failed"), True])
+    monkeypatch.setattr(outbox, "push_signed_set", push)
+    await outbox.deliver_pending()
+    await _enqueue(stream)
+
+    await database.update_stream({"status": "disabled"})
+    status = await database.get_outbox_status()
+    assert (status["pending"], status["blocked"]) == (0, 1)
+
+    assert await database.requeue_blocked_outbox() == 1
+    await database.update_stream({"delivery": {"endpoint_url_token": "new-token"}})
+    await outbox.deliver_pending()
+    assert (await database.get_outbox_status())["pending"] == 1
+    assert push.await_count == 1
+
+    await database.update_stream({"status": "enabled"})
+    await outbox.deliver_pending()
+
+    assert push.await_args.args[0].endpoint_token == "new-token"
+    assert (await database.get_outbox_status())["stored"] == 0
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("status", ["enabled", "paused"])
 @pytest.mark.parametrize(
     "patch",

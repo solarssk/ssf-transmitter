@@ -21,7 +21,7 @@ Common causes:
 | `SSF_WEBHOOK_TOKEN` missing in bearer mode | Set token or switch mode |
 | Database not writable | Fix volume permissions on `/app/data` |
 
-Undecryptable receiver tokens produce `⚠️` and **pause** streams — startup continues.
+Undecryptable receiver tokens produce `⚠️` and **pause** enabled streams; a disabled stream stays disabled. Startup continues.
 
 ### `undecryptable endpoint tokens and were paused`
 
