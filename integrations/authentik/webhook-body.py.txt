@@ -1,5 +1,34 @@
 # Paste as the Authentik notification transport's body mapping expression.
+import re
+
 from authentik.core.models import User
+
+
+def impersonating(user):
+    # authentik also sets on_behalf_of for an agent account, which is itself the account.
+    return "on_behalf_of" in user and not user.get("is_agent")
+
+
+def password_account(event):
+    """The account whose password was set, never whoever set it.
+
+    authentik can overwrite that account in event.user. A flow left open in the
+    administrator's session puts its own user there and moves the account to
+    authenticated_as. Impersonation puts the administrator there and the
+    impersonated account in on_behalf_of. The admin API also names the account in
+    the request path, which neither of those changes.
+    """
+    path = (event.context or {}).get("http_request", {}).get("path", "")
+    match = re.search(r"/core/users/(\d+)/set_password(?:_hash)?/$", path)
+    if match:
+        target = User.objects.filter(pk=match.group(1)).first()
+        return {"email": target.email, "username": target.username} if target else {}
+    user = event.user or {}
+    original = user.get("authenticated_as")
+    if original:
+        # A flow run while impersonating: event.user is already the flow's account.
+        return user if impersonating(original) else original
+    return user["on_behalf_of"] if impersonating(user) else user
 
 
 def build_body(event):
@@ -16,7 +45,10 @@ def build_body(event):
                 user = {"email": target.email, "username": target.username}
                 action = "authentik.core.user.write"
                 mapped_context = {"changed_fields": ["is_active"], "is_active": False}
-    elif event.action == "user_write" and context.get("created") is False and "password" in context:
+    elif event.action == "password_set":
+        # Every password change logs password_set. Flow-based changes also log
+        # user_write, which stays ignored so they do not produce a second SET.
+        user = password_account(event)
         action = "authentik.core.user.write"
         mapped_context = {"changed_fields": ["password"]}
     return {

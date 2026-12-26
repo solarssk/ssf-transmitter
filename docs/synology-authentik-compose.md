@@ -147,11 +147,16 @@ If `SSF_HOST_PORT` changes, update the Nginx Proxy Manager port too.
 
 ## Authentik webhook
 
+Follow [Deployment.md](Deployment.md#authentik-webhook) with these values:
+
 | Field | Value |
 |---|---|
-| URL | `http://authentik-ssf:8000/webhook/authentik` |
-| Header Mapping | `Authorization` → `Bearer <SSF_WEBHOOK_TOKEN>` |
-| Events | `model_updated` (user disablement), `user_write` (password change); see [Event-Mapping.md](Event-Mapping.md) |
+| Webhook URL | `http://authentik-ssf:8000/webhook/authentik` |
+| Webhook Header Mapping | A Webhook Mapping with the expression `return {"Authorization": "Bearer <SSF_WEBHOOK_TOKEN>"}` |
+| Webhook Body Mapping | A Webhook Mapping with [webhook-body.py.txt](../integrations/authentik/webhook-body.py.txt) |
+| Send once | Enabled |
+| Rule events | `model_updated` (user disablement), `password_set` (password change); see [Event-Mapping.md](Event-Mapping.md) |
+| Rule recipient | A **Group** or **Send notification to event user**; with neither, nothing is sent |
 
 **Do not use HMAC** unless you set `SSF_WEBHOOK_AUTH_MODE=hmac` and `SSF_WEBHOOK_SECRET`.
 
@@ -167,7 +172,7 @@ If `SSF_HOST_PORT` changes, update the Nginx Proxy Manager port too.
 Back up `ssf-data`, `ssf-keys`, and environment configuration. Preserve the existing issuer, secrets, and encryption settings; review pending and blocked SETs before redeploying.
 
 1. Pin `0.6.1` and redeploy only the SSF service.
-2. Update the [Authentik body mapping and event subscriptions](Event-Mapping.md). Remove `logout`; use user `model_updated` plus `user_write`, matched with any/OR.
+2. Update the [Authentik body mapping and event subscriptions](Event-Mapping.md). Remove `logout`; use user `model_updated` plus `password_set`, matched with any/OR.
 3. Check startup, `/ssf/delivery/status`, the next SCIM cycle, and account-disablement delivery for a dedicated test user.
 
 No database migration or new required runtime settings. The image does not update external Authentik rules. See [Upgrading.md](Upgrading.md) for the exact order, queued-event cautions, live-validation limits, and rollback behavior.

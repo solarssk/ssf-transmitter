@@ -1,5 +1,17 @@
 # Upgrading
 
+## Unreleased — password changes come from `password_set`
+
+The previous body mapping read password changes from `user_write`, so changes that skip that stage, such as an administrator setting a password, were never sent. The updated [body mapping](../integrations/authentik/webhook-body.py.txt) reads `password_set` and ignores `user_write`. Updating the service image changes neither your mapping nor your rules, and the new mapping works with 0.6.1.
+
+Change Authentik in this order, so that the switch drops nothing and sends nothing twice:
+
+1. Add an event matcher for the action `password_set` to the notification rule. The old mapping ignores these events.
+2. Replace the body mapping. Without the matcher from step 1, the new mapping receives no password changes.
+3. Check that the rule has a recipient (a **Group** or **Send notification to event user**) and that the transport has **Send once** enabled.
+4. Remove the `user_write` matcher.
+5. Change a test account's password as that user, then again as an administrator. Each change should queue one `credential-change` for the test account.
+
 ## Unreleased — events kept across pause and token change
 
 Before rolling back to `0.6.1` or older, let the queue drain or discard what you no longer need, until `GET /ssf/delivery/status` shows `pending: 0` and `blocked: 0`. Those releases do not deliver a queued event if the receiver token or the event list changed after it was queued, even when the new list names the same events.
@@ -34,9 +46,9 @@ Keep one container/worker for the integration. Upgrading from 0.6.0 needs no dat
 
 1. Keep the Generic Webhook transport URL and Authorization header mapping unchanged.
 2. Replace the body mapping with [webhook-body.py.txt](../integrations/authentik/webhook-body.py.txt).
-3. Subscribe to native `model_updated` events for `authentik_core.user`, plus `user_write` for self-service password changes. Match the notification policies with **any/OR**.
+3. Subscribe to native `model_updated` events for `authentik_core.user`, plus `password_set` for password changes. Match the notification policies with **any/OR**.
 4. Remove the ordinary `logout` subscription. Existing 0.6.0 deployments can do this before the image update to stop global logout requests immediately.
-5. Read [Event Mapping](Event-Mapping.md) for target identity, delayed-event behavior, and administrative password-reset limitations. The new image alone does not configure Authentik.
+5. Read [Event Mapping](Event-Mapping.md) for target identity, delayed-event behavior, and which password changes are sent. The new image alone does not configure Authentik.
 
 The body mapping looks up the edited account by model ID; the administrator who performed the edit is not the subject. It checks current inactive state rather than reconstructing a historical state transition. Further edits to an inactive account may repeat revocation; a target already re-enabled before processing produces no disablement event.
 
