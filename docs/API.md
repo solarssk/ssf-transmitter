@@ -374,12 +374,53 @@ from the machine OpenAPI schema. All paths are relative to the configured public
 | `GET /admin` | Show the role and available actions or redirect to sign-in |
 | `GET /admin/login` | Start a browser-bound OIDC code flow |
 | `GET /admin/oidc/callback` | Consume a pending sign-in and establish a new session |
-| `GET /admin/session` | Return the current role and CSRF value for a signed-in browser |
+| `GET /admin/session` | Return the role, CSRF value and `expires_at` (Unix seconds) of the current session |
 | `POST /admin/logout` | Revoke the local session and redirect to the root |
 | `POST /admin/apple-scim/authorize` | Start Apple authorization for an administrator and redirect the browser |
 
 Both POSTs require the current session's `X-CSRF-Token` header or a URL-encoded
 form with only the `csrf` field. A browser cookie cannot authorize machine requests.
+
+### Console sessions and sign-in history
+
+These routes require an administrator session. `POST` and `DELETE` also require
+its CSRF value. See [what they show and record](Admin-OIDC.md#sessions-and-sign-in-history).
+
+| Method and path | Limit per minute | Response |
+|---|---|---|
+| `GET /admin/sessions` | 30 | `sessions` (yours first, then newest sign-in), `slots` and `admin_reserve` |
+| `DELETE /admin/sessions/{handle}` | 10, all handles together | `204`. `404` if there is no such session, `409` for your own |
+| `POST /admin/sessions/end-others` | 5 | `{"ended": N}` |
+| `GET /admin/sign-ins` | 30 | `entries`, newest first |
+
+`401` means there is no session, `403` a viewer or a missing or wrong CSRF value,
+and `503` that the database could not be read or written. These responses never
+contain cookie values, CSRF values or tokens.
+
+```json
+{
+  "sessions": [
+    {
+      "handle": "4mJv...tKxQ",
+      "current": true,
+      "actor": "9b1c...e07a",
+      "name": "Jane Doe",
+      "role": "admin",
+      "signed_in_at": 1798236000,
+      "last_seen_at": 1798236120,
+      "expires_at": 1798237800,
+      "address": "192.0.2.10",
+      "user_agent": "Mozilla/5.0 (...)"
+    }
+  ],
+  "slots": 256,
+  "admin_reserve": 16
+}
+```
+
+A history entry has `occurred_at`, `result`, `actor`, `you` (true for your own),
+`role`, `address` and `user_agent`. `actor` is the 64-character pseudonym used
+in the configuration audit. Unknown values are `null`.
 
 ## Apple SCIM
 

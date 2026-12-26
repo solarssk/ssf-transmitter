@@ -54,6 +54,15 @@ Changes made with the management token are recorded as `management-api`. The
 token is shared, so the log cannot tell its holders apart.
 Limit reverse proxy access and redact query strings.
 
+Administrators can list and end console sessions and read the
+[sign-in history](docs/Admin-OIDC.md#sessions-and-sign-in-history). Sessions are
+named by random handles that cannot be used to sign in, and these responses carry
+no session cookie, CSRF value or token. An ended session is rejected from its
+next request and cannot commit a change still in progress, and a sign-in that
+operator had already started is refused. Ending it does not revoke access at the
+identity provider. Anyone who can reach the console can add refused
+entries to the history, so they are limited separately from successful ones.
+
 ### Public endpoints (no authentication required)
 
 - `GET /`: minimal service discovery (service name, version, link to SSF well-known)
@@ -90,6 +99,8 @@ Limit reverse proxy access and redact query strings.
 | Webhook bearer token (`SSF_WEBHOOK_TOKEN`) | Deployment environment or encrypted console override in SQLite | Never logged or returned to the browser |
 | Webhook HMAC secret (`SSF_WEBHOOK_SECRET`) | Deployment environment or encrypted console override in SQLite | Never logged or returned to the browser (legacy mode only) |
 | Console OIDC client secret | Deployment environment or encrypted console override in SQLite | Never logged or returned to the browser |
+| Console operator display name | Memory, with the session | Shown to administrators only; never stored or logged |
+| Console sign-in history (operator pseudonym, role, IP address, `User-Agent`) | SQLite (`/app/data/ssf.db`) | Not encrypted; latest 500 refused and 500 other entries; administrators only |
 | User email addresses | Logs (pseudonymous by default) | Replaced by `[pii:<sha256[:8]>]` when `SSF_LOG_PII=false` |
 | PII pseudonymisation key (`SSF_PII_PEPPER`) | Environment variable only | Never written to disk or logged; falls back to `SSF_MANAGEMENT_TOKEN` if unset (startup warning issued) |
 
@@ -173,7 +184,7 @@ To run this service securely in production:
 4. **Volume permissions:** Mount `/app/keys` and `/app/data` to host paths owned by root (mode 700). Do not share these volumes with other containers.
 5. **Log pipeline:** Logs go to stdout/stderr only. Route them to a private log aggregator; do not ship logs to untrusted third parties (they may contain pseudonymous user identifiers).
 6. **Rate limiting:** The application enforces in-app limits via slowapi (default 200/min per IP; webhook 60/min; stream create 10/min). Also configure nginx `limit_req` or Caddy `rate_limit` in front of the service as a second line of defence.
-7. **Reverse proxy trust:** `SSF_FORWARDED_ALLOW_IPS` defaults to `127.0.0.1` in the container image. Set it to your reverse proxy's Docker network subnet (e.g. `172.18.0.0/16` for a typical Nginx Proxy Manager bridge network) so client IP logging and rate limits are accurate.
+7. **Reverse proxy trust:** `SSF_FORWARDED_ALLOW_IPS` defaults to `127.0.0.1` in the container image. Set it to your reverse proxy's Docker network subnet (e.g. `172.18.0.0/16` for a typical Nginx Proxy Manager bridge network) so client IP logging, rate limits and the console's recorded sign-in addresses are accurate.
 8. **Signing key at rest:** The RS256 private key is stored unencrypted PEM with `0600` permissions on a dedicated volume. Protect `/app/keys` the same way as `/app/data`; optional passphrase encryption is not used because the passphrase would live in the same environment as the key material.
 
 ---
