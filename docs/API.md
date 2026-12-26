@@ -80,6 +80,28 @@ SSF Transmitter supports **one active stream per container**. A second registrat
 
 All stream management endpoints require `Authorization: Bearer <SSF_MANAGEMENT_TOKEN>`.
 
+### Audit entries
+
+A successful change made with the management token adds one redacted entry to the
+[configuration audit](Configuration.md#admin-settings-storage), in the same
+transaction as the change. The actor is `management-api`. Entries hold no values,
+tokens or URLs.
+
+| Request | Recorded as |
+|---|---|
+| `POST /ssf/streams` | `stream.register` |
+| `PATCH /ssf/streams` | `stream.edit` if the audience, destination, token or event list changes. `stream.pause`, `stream.resume` or `stream.disable` if the status changes. One entry can hold both. |
+| `DELETE /ssf/streams` | `stream.delete` |
+| `POST /ssf/delivery/retry-blocked` | `queue.retry_blocked` |
+| `DELETE /ssf/delivery/pending` | `queue.discard_pending` |
+| `DELETE /ssf/delivery/blocked` | `queue.discard_blocked` |
+
+The path-ID forms are recorded the same way. A rejected or failed request adds
+nothing, and neither does one that changes nothing.
+Verification and directory sync requests change no configuration and are not
+recorded. If the entry cannot be written, the change is not applied and the
+request returns 500.
+
 ### `POST /ssf/streams`
 
 Registers an SSF push stream. The receiver calls this to configure where SETs are delivered.
@@ -153,7 +175,7 @@ Use `GET /ssf/streams?stream_id=<id>` to read a specific stream. The legacy unqu
 
 ### `PATCH /ssf/streams`
 
-Include `stream_id` in the PATCH body to identify the stream. Omitted settings retain their values. The existing path-ID and unqualified single-stream forms remain available. Review pending deliveries before changing the configuration or disabling delivery.
+Include `stream_id` in the PATCH body to identify the stream. Omitted settings retain their values. The existing path-ID and unqualified single-stream forms remain available. Review pending deliveries before changing the audience, endpoint URL or event filter, or disabling delivery: each cancels them. Replacing only the receiver token keeps them. See [stream status and queued events](#stream-status-and-queued-events).
 
 **Response** `200 OK` — updated stream.
 **Response** `400 Bad Request` — invalid `endpoint_url`, a changed `endpoint_url` without a token, or the patch payload was otherwise rejected.
@@ -204,6 +226,26 @@ Returns the current stream status.
 }
 ```
 
+### Stream status and queued events
+
+The values follow [OpenID Shared Signals Framework 1.0, stream status](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-status). Change them with `PATCH /ssf/streams`.
+
+| `status` | New matching webhooks | Pending deliveries |
+|---|---|---|
+| `enabled` | Queued | Sent |
+| `paused` | Queued | Held, then sent oldest first once enabled |
+| `disabled` | Ignored | Discarded |
+
+Pending deliveries are discarded when the status changes to `disabled`. Blocked deliveries are not pending, so they stay. `POST /ssf/delivery/retry-blocked` makes them pending again; on a disabled stream they wait until it is enabled, also across a token change. Discard them with `DELETE /ssf/delivery/blocked` if they must not be sent.
+
+A backlog drains in batches of up to 25, at least 5 seconds apart. A delivery that fails is retried later, so newer events can overtake it. SETs are signed when queued, so keep their signing key published until the backlog is empty.
+
+Deleting the stream, or changing its audience, endpoint URL or event filter, cancels pending deliveries, so a SET signed for one receiver is not sent to another. Listing the same events in another order, or naming every supported event instead of none, is not a change.
+
+Replacing only the receiver token keeps pending deliveries. The signed SET does not contain the token, so they are sent with the new one without waiting out their retry backoff. Blocked deliveries can be retried with it too.
+
+If the new token belongs to a different receiver account behind the same URL and audience, queued events would reach that account. Set the stream to `disabled`, then discard what is left in this order: `DELETE /ssf/delivery/blocked` first, `DELETE /ssf/delivery/pending` second. In the reverse order, a retry that runs between the two calls moves blocked deliveries to pending after pending ones were discarded, and they survive. Then replace the token and enable the stream. Pausing is not enough, because a paused stream keeps queuing new events.
+
 ### `GET /ssf/delivery/status`
 
 Returns counters for the durable outbound SET queue. Requires management
@@ -227,24 +269,24 @@ error code. The warning log records any recognized code and the body hash.
 Only HTTP 202 with an empty body confirms receipt under [RFC 8935](https://www.rfc-editor.org/rfc/rfc8935#section-2.2).
 A 200 login page, nonempty 202 or 204 fails registration and leaves queued
 events pending for retry. Check the proxy and receiver if the queue grows.
-HTTP 429, 5xx and network failures continue to retry. Pausing holds existing
-pending deliveries. New webhooks are ignored while paused. Disabling or
-deleting the stream, or changing its
-audience, endpoint, token, or event filter, cancels deliveries for the old
-configuration. The queue is capped at 10,000 stored items; a full queue causes
-webhooks to return `503` without enqueueing the new event. The sender must
-retry. Pausing, changing, or deleting a stream, and discarding pending items,
-wait for an in-flight delivery to finish; a SET already accepted by the
-receiver cannot be recalled.
+HTTP 401, 403, 429, 5xx and network failures continue to retry. The queue is
+capped at 10,000 stored items, pending and blocked together. A full queue
+rejects new webhooks with `503` and keeps what it already holds; nothing is
+evicted. A long pause can fill it. A refused event is not stored and is lost if
+the sender stops retrying, so compare `stored` with `capacity` while paused,
+then resume or discard. Pausing, changing, or deleting a stream, and discarding
+pending items, wait for an in-flight delivery to finish; a SET already accepted
+by the receiver cannot be recalled.
 
 ### `POST /ssf/delivery/retry-blocked`
 
 Returns `{"requeued": N}` and retries all blocked deliveries. Requeued events that
-no longer match their saved receiver configuration remain blocked for operator
-review; a requeue is not a delivery acknowledgment. Use after
+no longer match the stream's audience, endpoint URL and event filter remain
+blocked for operator review; a requeue is not a delivery acknowledgment. Use after
 restoring the at-rest encryption key if queued payloads became unreadable,
-or after correcting a receiver-side configuration problem. Retrying a blocked
-delivery sends the same signed SET, so it cannot repair its signed claims.
+or after correcting a receiver-side configuration problem, including a rejected
+receiver token. Retrying a blocked delivery sends the same signed SET, so it
+cannot repair its signed claims.
 
 ### `DELETE /ssf/delivery/pending`
 
@@ -292,7 +334,8 @@ Receives event notifications from Authentik. Called by Authentik, not by SSF rec
 **Response** `200 OK` — `queued` is the number of matching SETs encrypted and
 committed to the durable queue. It can be `0` when the stream filters out every
 mapped event. This does not mean the receiver has accepted a SET; delivery and
-retries happen asynchronously.
+retries happen asynchronously. While the stream is `paused`, SETs are queued and
+sent after it is enabled.
 ```json
 { "status": "accepted", "queued": 1 }
 ```
@@ -303,7 +346,7 @@ Ignored events also return `200 OK` without queueing a SET:
 |---|---|---|
 | `"ignored"` | `"unmapped_event"` | Authentik event has no SSF mapping |
 | `"ignored"` | `"missing_email"` | Event has no user email |
-| `"ignored"` | `"no_enabled_stream"` | No active stream configured |
+| `"ignored"` | `"no_enabled_stream"` | No stream configured, or it is `disabled` |
 
 **Response** `400 Bad Request` — malformed JSON body.
 **Response** `401 Unauthorized` — missing or invalid webhook authentication (see `SSF_WEBHOOK_AUTH_MODE` above).

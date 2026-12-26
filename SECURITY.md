@@ -50,6 +50,8 @@ as trusted to redirect security events. Restrict destinations with
 credential. OIDC changes require a successful administrator callback in
 the initiating session on the deployment's trusted origin.
 The audit log records changed field names or actions and a pseudonymous actor.
+Changes made with the management token are recorded as `management-api`. The
+token is shared, so the log cannot tell its holders apart.
 Limit reverse proxy access and redact query strings.
 
 ### Public endpoints (no authentication required)
@@ -136,7 +138,7 @@ Limit reverse proxy access and redact query strings.
 - Tokens are never logged.
 - SQLite file is created with `chmod 0600`.
 - The container runs as a non-root user (`appuser`, UID 10001).
-- Streams with undecryptable stored receiver tokens are quarantined to `paused` at startup and cannot be re-enabled without a replacement `delivery.endpoint_url_token`.
+- Enabled streams with undecryptable stored receiver tokens are quarantined to `paused` at startup; disabled streams stay disabled. Neither can be enabled without a replacement `delivery.endpoint_url_token`.
 - Queued SET payloads fail closed and move to a blocked state if they cannot be decrypted; delivery retries are at-least-once and can duplicate an event after an ambiguous crash.
 - **Operator responsibility:** mount `/app/data` to a root-owned host path; use encrypted storage if your threat model requires it.
 

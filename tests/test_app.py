@@ -174,7 +174,7 @@ def test_delivery_actions_require_management_auth_and_report_counts(client, monk
 
     assert response.status_code == 200
     assert response.json() == {field: 2}
-    operation.assert_awaited_once_with()
+    operation.assert_awaited_once_with(from_management_api=True)
 
 
 def test_webhook_rejects_unsigned_request_by_default(client: TestClient):
@@ -295,6 +295,40 @@ def test_webhook_durably_queues_mapped_event(client: TestClient, monkeypatch):
             "receiver-secret-token",
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("stream_status", "expected", "pending"),
+    [
+        ("paused", {"status": "accepted", "queued": 1}, 1),
+        ("disabled", {"status": "ignored", "reason": "no_enabled_stream"}, 0),
+    ],
+)
+def test_webhook_queues_events_for_a_paused_stream_but_not_a_disabled_one(
+    client: TestClient, monkeypatch, stream_status, expected, pending
+):
+    create_stream(client)
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.events.outbox.push_signed_set", push)
+    patched = client.patch("/ssf/streams", json={"status": stream_status}, headers=MGMT_HEADERS)
+    assert patched.status_code == 200
+    body = json.dumps(
+        {
+            "body": {
+                "action": "authentik.core.user.write",
+                "context": {"changed_fields": ["is_active"], "is_active": False},
+                "user": {"email": "user@example.com"},
+            }
+        }
+    ).encode()
+
+    response = client.post("/webhook/authentik", content=body, headers=signed_headers(body))
+
+    assert response.status_code == 200
+    assert response.json() == expected
+    assert client.get("/ssf/delivery/status", headers=MGMT_HEADERS).json()["pending"] == pending
+    push.assert_not_awaited()
+    client.delete("/ssf/streams", headers=MGMT_HEADERS)
 
 
 def test_webhook_reports_zero_when_stream_filters_all_events(client: TestClient, monkeypatch):
