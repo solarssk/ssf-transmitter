@@ -228,13 +228,15 @@ Returns the current stream status.
 
 ### Stream status and queued events
 
-The values follow [OpenID Shared Signals Framework 1.0, stream status](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-status). Change them with `PATCH /ssf/streams`.
+The values follow [OpenID Shared Signals Framework 1.0, stream status](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-status). Change them with `PATCH /ssf/streams`, or pause and resume from the console.
 
 | `status` | New matching webhooks | Pending deliveries |
 |---|---|---|
 | `enabled` | Queued | Sent |
 | `paused` | Queued | Held, then sent oldest first once enabled |
 | `disabled` | Ignored | Discarded |
+
+Changing the status that way sends the receiver a [Stream Updated SET](#stream-updated-set).
 
 Pending deliveries are discarded when the status changes to `disabled`. Blocked deliveries are not pending, so they stay. `POST /ssf/delivery/retry-blocked` makes them pending again; on a disabled stream they wait until it is enabled, also across a token change. Discard them with `DELETE /ssf/delivery/blocked` if they must not be sent.
 
@@ -245,6 +247,23 @@ Deleting the stream, or changing its audience, endpoint URL or event filter, can
 Replacing only the receiver token keeps pending deliveries. The signed SET does not contain the token, so they are sent with the new one without waiting out their retry backoff. Blocked deliveries can be retried with it too.
 
 If the new token belongs to a different receiver account behind the same URL and audience, queued events would reach that account. Set the stream to `disabled`, then discard what is left in this order: `DELETE /ssf/delivery/blocked` first, `DELETE /ssf/delivery/pending` second. In the reverse order, a retry that runs between the two calls moves blocked deliveries to pending after pending ones were discarded, and they survive. Then replace the token and enable the stream. Pausing is not enough, because a paused stream keeps queuing new events.
+
+### Stream Updated SET
+
+SSF 1.0 ([§8.1.5](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-updated-event)) requires a transmitter that changes a stream's status on its own to tell the receiver. A status change made through the API or the console sends a `stream-updated` SET with the new `status` and the stream ID in `sub_id`, with the exceptions below. It is sent even though it is not among the stream's events, and it omits the optional `reason`.
+
+| Change | When it is sent |
+|---|---|
+| To `paused` or `disabled` | Before the change is saved, to the current endpoint and audience |
+| To `enabled` | After the change is saved and before held deliveries, to the new configuration |
+
+A stop notice carries the current receiver token. If the same `PATCH` replaces the token and keeps the endpoint URL and audience, the notice carries the replacement; an empty replacement sends it with no token.
+
+The receiver gets one attempt of at most 10 seconds, so the request can take that much longer. A rejection, error or timeout never undoes or blocks the change: the response is the same, and a warning `Receiver did not confirm the stream status` is logged. The SET is not queued or retried, because a late `paused` could arrive after `enabled`. Check the receiver if you see the warning.
+
+A `PATCH` with `status: enabled` sends the SET even if the stream is already enabled. Use it to correct the receiver after that warning, after the service stopped in the middle of a change, or when the log says a stop was announced but not saved.
+
+Nothing is sent for a `PATCH` without `status`, when a stream stays `paused` or `disabled`, when it is deleted, or when startup pauses it because its stored token cannot be decrypted. Stopping such a stream sends the SET only if the same `PATCH` supplies a new token (or an empty one) and keeps the endpoint URL and audience; enabling it with a new token does. A `PATCH` that changes the URL without a token is [rejected](#patch-ssfstreams), so the SET never takes the stored token to another URL. Apple Business Manager's handling of this event has not been tested.
 
 ### `GET /ssf/delivery/status`
 
@@ -472,6 +491,7 @@ and deployment requirements.
 | Event URI | Triggered by |
 |---|---|
 | `https://schemas.openid.net/secevent/ssf/event-type/verification` | Stream registration (`POST /ssf/streams`) |
+| `https://schemas.openid.net/secevent/ssf/event-type/stream-updated` | Stream [status change](#stream-updated-set) |
 | `https://schemas.openid.net/secevent/caep/event-type/session-revoked` | Explicit Authentik account disablement |
 | `https://schemas.openid.net/secevent/caep/event-type/credential-change` | Password change (`user.write` with `password` in `changed_fields`) |
 
@@ -492,7 +512,7 @@ Each pushed SET is an RS256 JWT with `typ: secevent+jwt`. Relevant claims:
 
 **CAEP** events include `event_timestamp`, `initiating_entity`, and `reason_admin`. Credential changes also include `credential_type` and `change_type`. See [event mapping](Event-Mapping.md) for emission rules.
 
-Verification SETs use `sub_id` with `format: opaque` (stream UUID) instead.
+Verification and Stream Updated SETs use `sub_id` with `format: opaque` (stream UUID) instead.
 
 ---
 

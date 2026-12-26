@@ -20,6 +20,9 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+STREAM_UPDATED_EVENT_URI = "https://schemas.openid.net/secevent/ssf/event-type/stream-updated"
+
+_SET_TYP = "secevent+jwt"
 _FERNET_PREFIX = "fernet1:"
 _FERNET_BLOB_PREFIX = "gAAAA"
 _FERNET_VERSION_BYTE = 0x80
@@ -154,7 +157,7 @@ def sign_set(
             event_uri: event_payload if event_payload is not None else {},
         },
     }
-    return jwt.encode(payload, private_pem, algorithm="RS256", headers={"kid": kid, "typ": "secevent+jwt"})
+    return jwt.encode(payload, private_pem, algorithm="RS256", headers={"kid": kid, "typ": _SET_TYP})
 
 
 def sign_verification_set(audience: str, stream_id: str, state: str | None = None) -> str:
@@ -184,7 +187,26 @@ def sign_verification_set(audience: str, stream_id: str, state: str | None = Non
             "https://schemas.openid.net/secevent/ssf/event-type/verification": event_payload,
         },
     }
-    return jwt.encode(payload, private_pem, algorithm="RS256", headers={"kid": kid, "typ": "secevent+jwt"})
+    return jwt.encode(payload, private_pem, algorithm="RS256", headers={"kid": kid, "typ": _SET_TYP})
+
+
+def sign_stream_updated_set(audience: str, stream_id: str, status: str) -> str:
+    """Sign a Stream Updated SET announcing the stream's new status (SSF 1.0 §8.1.5).
+
+    ``sub_id`` names the stream itself, as in the verification SET. The optional
+    ``reason`` claim is left out: there is no operator-supplied text to send.
+    """
+    private_pem, kid = _load_signing_material()
+    payload = {
+        "iss": settings.ssf_issuer,
+        "iat": int(time.time()),
+        "jti": str(uuid.uuid4()),
+        "aud": [audience],
+        "txn": str(uuid.uuid4()),
+        "sub_id": {"format": "opaque", "id": stream_id},
+        "events": {STREAM_UPDATED_EVENT_URI: {"status": status}},
+    }
+    return jwt.encode(payload, private_pem, algorithm="RS256", headers={"kid": kid, "typ": _SET_TYP})
 
 
 def _get_token_encryption_key() -> bytes:

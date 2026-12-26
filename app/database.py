@@ -10,7 +10,9 @@ import os
 import secrets
 import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 MAX_OUTBOX_ITEMS = 10_000
 _BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
+_SELECT_CURRENT_STREAM = "SELECT * FROM streams ORDER BY created_at DESC LIMIT 1"
 _queue_revision_key = secrets.token_bytes(32)
 
 # Serializes stream mutations with each other and with outbox delivery, so
@@ -411,18 +414,22 @@ class ConsoleEdit:
     authority: AdminWrite
     action: str
 
-    async def validate_and_audit(self, db: aiosqlite.Connection) -> None:
-        """Compare again inside the write transaction after any network verification."""
-        from app.runtime_settings import audit_change
-
+    async def validate(self, db: aiosqlite.Connection) -> None:
+        """Raise if the stream or the reviewed queue changed since the operator saw it."""
         db.row_factory = aiosqlite.Row
-        rows = list(await db.execute_fetchall("SELECT * FROM streams ORDER BY created_at DESC LIMIT 1"))
+        rows = list(await db.execute_fetchall(_SELECT_CURRENT_STREAM))
         if (_row_to_stream(rows[0]) if rows else None) != self.stream:
             raise StreamChangedError
         if self.pending is not None:
             counts = list(await db.execute_fetchall("SELECT COUNT(*) FROM set_outbox WHERE status = 'pending'"))
             if counts[0][0] != self.pending:
                 raise StreamChangedError
+
+    async def validate_and_audit(self, db: aiosqlite.Connection) -> None:
+        """Compare again inside the write transaction after any network verification."""
+        from app.runtime_settings import audit_change
+
+        await self.validate(db)
         await audit_change(db, self.authority.actor.subject, ["stream." + self.action], int(time.time()))
 
 
@@ -556,83 +563,161 @@ async def _update_pending_deliveries(
         )
 
 
+def _apply_patch(row: aiosqlite.Row, payload: dict[str, Any]) -> tuple[Stream, Stream, str]:
+    """Return the stored stream, the stream the patch asks for and the token column to write."""
+    stream = _row_to_stream(row)
+    delivery = payload.get("delivery") or {}
+    endpoint_url = delivery.get("endpoint_url") or payload.get("endpoint_url") or stream.endpoint_url
+    endpoint_token = _replacement_endpoint_token(payload)
+    stored_endpoint_token = encrypt_token(endpoint_token) if endpoint_token is not None else row["endpoint_token"]
+    events_requested = payload.get("events_requested", stream.events_requested)
+    status = payload.get("status", stream.status)
+
+    if not isinstance(events_requested, list):
+        raise ValueError("events_requested must be a list when provided")
+
+    if _stored_token_would_move(row["endpoint_token"], stream.endpoint_url, endpoint_url, endpoint_token):
+        raise ValueError(
+            "Changing delivery.endpoint_url requires delivery.endpoint_url_token "
+            "(an empty string if the receiver uses none)"
+        )
+
+    if (
+        status == "enabled"
+        and _stored_token_is_undecryptable(row["endpoint_token"], stream.endpoint_token)
+        and _receiver_replacement_is_missing(endpoint_token)
+    ):
+        raise ValueError(
+            "Receiver endpoint token cannot be decrypted — supply delivery.endpoint_url_token before enabling"
+        )
+
+    updated = Stream(
+        stream.stream_id,
+        payload.get("aud") or stream.aud,
+        endpoint_url,
+        endpoint_token if endpoint_token is not None else stream.endpoint_token,
+        events_requested,
+        status,
+        stream.created_at,
+    )
+    return stream, updated, stored_endpoint_token
+
+
+async def _stop_notice(payload: dict[str, Any], expected_id: str | None, edit: ConsoleEdit | None) -> Stream | None:
+    """Return what to tell the receiver before this patch pauses or disables the stream.
+
+    That is the receiver in use now, with the new status. A replacement token for the
+    same endpoint and audience is that receiver's credential, so it is used instead;
+    an empty one means the receiver takes none.
+    """
+    async with aiosqlite.connect(settings.database_path) as db:
+        if edit:
+            await edit.validate(db)  # A stale console request must not tell the receiver anything.
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(_SELECT_CURRENT_STREAM)
+        row = await cursor.fetchone()
+    if row is None or (expected_id is not None and row["stream_id"] != expected_id):
+        return None
+
+    stream, updated, _ = _apply_patch(row, payload)
+    if updated.status in (stream.status, "enabled"):
+        return None
+    same_receiver = (updated.endpoint_url, updated.aud) == (stream.endpoint_url, stream.aud)
+    replaced = same_receiver and _replacement_endpoint_token(payload) is not None
+    token = updated.endpoint_token if replaced else stream.endpoint_token
+    if not replaced and _stored_token_is_undecryptable(row["endpoint_token"], token):
+        logger.warning(
+            "Stream status not sent: the stored receiver token cannot be decrypted stream_id=%s",
+            sanitize_for_log(stream.stream_id),
+        )
+        return None
+    return replace(stream, endpoint_token=token, status=updated.status)  # NOSONAR - replace() returns a Stream
+
+
+@asynccontextmanager
+async def _logging_unsaved_stop(notice: Stream | None) -> AsyncIterator[None]:
+    """Log it when a stop that was announced to the receiver is then not saved."""
+    try:
+        yield
+    except BaseException:
+        if notice:
+            logger.warning(
+                "Stream status announced but not saved stream_id=%s status=%s; "
+                "repeat the change, or set status enabled to correct the receiver",
+                sanitize_for_log(notice.stream_id),
+                notice.status,
+            )
+        raise
+
+
 async def update_stream(
     payload: dict[str, Any],
     *,
     expected_id: str | None = None,
     edit: ConsoleEdit | None = None,
     from_management_api: bool = False,
+    notify: Callable[[Stream], Awaitable[object]] | None = None,
 ) -> Stream | None:
-    """Update fields on the existing stream; returns None if no stream exists."""
-    async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
-        await db.execute(_BEGIN_IMMEDIATE)
-        if edit:
-            await edit.validate_and_audit(db)
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute("SELECT * FROM streams ORDER BY created_at DESC LIMIT 1")
-        row = await cursor.fetchone()
-        if row is None or (expected_id is not None and row["stream_id"] != expected_id):
-            return None
+    """Update fields on the existing stream; returns None if no stream exists.
 
-        stream = _row_to_stream(row)
-        delivery = payload.get("delivery") or {}
-        endpoint_url = delivery.get("endpoint_url") or payload.get("endpoint_url") or stream.endpoint_url
-        endpoint_token = _replacement_endpoint_token(payload)
-        stored_endpoint_token = encrypt_token(endpoint_token) if endpoint_token is not None else row["endpoint_token"]
-        runtime_endpoint_token = endpoint_token if endpoint_token is not None else stream.endpoint_token
-        events_requested = payload.get("events_requested", stream.events_requested)
-        status = payload.get("status", stream.status)
-        aud = payload.get("aud") or stream.aud
+    ``notify`` tells the receiver about a status change (SSF 1.0 §8.1.5): before a
+    pause or disable is saved, and after a re-enable is saved but before queued SETs
+    go out. Its result is ignored: the change applies either way.
+    """
+    async with stream_operation_lock():
+        notice = await _stop_notice(payload, expected_id, edit) if notify else None
+        if notify and notice:
+            if edit:
+                await edit.authority.check_before_dispatch()
+            await notify(notice)
 
-        if not isinstance(events_requested, list):
-            raise ValueError("events_requested must be a list when provided")
+        async with _logging_unsaved_stop(notice), aiosqlite.connect(settings.database_path) as db:
+            await db.execute(_BEGIN_IMMEDIATE)
+            if edit:
+                await edit.validate_and_audit(db)
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(_SELECT_CURRENT_STREAM)
+            row = await cursor.fetchone()
+            if row is None or (expected_id is not None and row["stream_id"] != expected_id):
+                return None
 
-        if _stored_token_would_move(row["endpoint_token"], stream.endpoint_url, endpoint_url, endpoint_token):
-            raise ValueError(
-                "Changing delivery.endpoint_url requires delivery.endpoint_url_token "
-                "(an empty string if the receiver uses none)"
+            stream, updated, stored_endpoint_token = _apply_patch(row, payload)
+            await _update_pending_deliveries(
+                db,
+                stream,
+                updated.status,
+                target_changed=updated.queue_target != stream.queue_target,
+                token_changed=updated.endpoint_token != stream.endpoint_token,
             )
 
-        if (
-            status == "enabled"
-            and _stored_token_is_undecryptable(row["endpoint_token"], stream.endpoint_token)
-            and _receiver_replacement_is_missing(endpoint_token)
-        ):
-            raise ValueError(
-                "Receiver endpoint token cannot be decrypted — supply delivery.endpoint_url_token before enabling"
+            await db.execute(
+                """
+                UPDATE streams
+                SET aud = ?, endpoint_url = ?, endpoint_token = ?, events_requested = ?, status = ?
+                WHERE stream_id = ?
+                """,
+                (
+                    updated.aud,
+                    updated.endpoint_url,
+                    stored_endpoint_token,
+                    json.dumps(updated.events_requested),
+                    updated.status,
+                    updated.stream_id,
+                ),
             )
+            fields = None
+            if from_management_api:
+                fields = _patch_audit_fields(
+                    stream,
+                    updated,
+                    stored_token=row["endpoint_token"],
+                    replacement=_replacement_endpoint_token(payload),
+                )
+            await _commit_stream(db, edit, fields)
 
-        await _update_pending_deliveries(
-            db,
-            stream,
-            status,
-            target_changed=queue_target(aud, endpoint_url, events_requested) != stream.queue_target,
-            token_changed=runtime_endpoint_token != stream.endpoint_token,
-        )
-
-        await db.execute(
-            """
-            UPDATE streams
-            SET aud = ?, endpoint_url = ?, endpoint_token = ?, events_requested = ?, status = ?
-            WHERE stream_id = ?
-            """,
-            (aud, endpoint_url, stored_endpoint_token, json.dumps(events_requested), status, stream.stream_id),
-        )
-        updated = Stream(
-            stream.stream_id,
-            aud,
-            endpoint_url,
-            runtime_endpoint_token,
-            events_requested,
-            status,
-            stream.created_at,
-        )
-        fields = None
-        if from_management_api:
-            fields = _patch_audit_fields(
-                stream, updated, stored_token=row["endpoint_token"], replacement=endpoint_token
-            )
-        await _commit_stream(db, edit, fields)
+        # Also when already enabled: asking again corrects a receiver left behind.
+        if notify and payload.get("status") == "enabled":
+            await notify(updated)
 
     logger.info(
         "Updated SSF stream stream_id=%s aud=%s status=%s",

@@ -289,7 +289,10 @@ async def _apply_receiver(state: Integrations, authority: AdminWrite, body: Rece
         await database.delete_stream_by_id(stream.stream_id, edit=edit)
     else:
         await database.update_stream(
-            {"status": "paused" if action == "pause" else "enabled"}, expected_id=stream.stream_id, edit=edit
+            {"status": "paused" if action == "pause" else "enabled"},
+            expected_id=stream.stream_id,
+            edit=edit,
+            notify=streams.push_stream_updated_set,
         )
 
 
