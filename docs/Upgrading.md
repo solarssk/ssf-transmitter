@@ -1,5 +1,9 @@
 # Upgrading
 
+## Unreleased — events kept across pause and token change
+
+Before rolling back to `0.6.1` or older, let the queue drain or discard what you no longer need, until `GET /ssf/delivery/status` shows `pending: 0` and `blocked: 0`. Those releases do not deliver a queued event if the receiver token or the event list changed after it was queued, even when the new list names the same events.
+
 ## v0.6.1 — Account-disablement policy (from 0.6.0)
 
 [Release notes for v0.6.1](https://github.com/solarssk/ssf-transmitter/releases/tag/v0.6.1)
