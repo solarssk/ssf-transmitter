@@ -127,10 +127,17 @@ store pauses scheduled sync and triggers a settings retry after 60 seconds.
 Manual sync returns HTTP 503 until the settings are readable again.
 
 The database keeps the latest 500 configuration changes, with a revision, time,
-pseudonymous operator ID and changed field names. It omits values and raw identities
-even when PII logging is enabled. Keep the database in the normal protected backup
-set. Older versions ignore the added table. Avoid manual edits, which bypass
-validation, revision checks and the audit transaction.
+actor and changed field names or actions. A console operator is recorded under a
+pseudonymous ID. A change made with the management token is recorded as
+`management-api` (see [audit entries](API.md#audit-entries)). Entries omit values
+and raw identities even when PII logging is enabled. Keep the database in the
+normal protected backup set. Older versions ignore the added table. Avoid manual
+edits, which bypass validation, revision checks and the audit transaction.
+
+Console and management API entries share the 500 limit, so frequent automated
+changes push older console entries out. Each entry also advances the revision
+that directory settings and console syncs are checked against. After one, reload
+an open console page before saving settings or starting a sync.
 
 ## Operation history
 
