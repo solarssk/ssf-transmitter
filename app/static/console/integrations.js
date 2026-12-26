@@ -245,7 +245,8 @@ function receiverAction(action, values = {}) {
   const retargets = action === "edit" && (!!values.endpoint || values.audience !== audience ||
     values.events.length !== events.length || values.events.some(uri => !events.includes(uri)));
   let queued = "";
-  if (pending && (retargets || action === "register" || action === "delete")) queued = " This may discard " + pending + " pending deliveries.";
+  if (pending && (action === "register" || action === "delete")) queued = " This may discard " + pending + " pending deliveries.";
+  else if (pending && retargets) queued = " A change of audience, URL or events discards " + pending + " pending deliveries.";
   else if (pending && action === "edit") queued = " " + pending + " pending deliveries stay queued.";
   // Queued SETs go out with whichever token is saved, so another account would receive them.
   if (action === "edit" && values.token) queued += " If this token is for another receiver account, delete the stream and register again instead, or queued events can reach that account.";
