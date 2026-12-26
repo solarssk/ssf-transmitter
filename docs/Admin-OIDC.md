@@ -270,7 +270,10 @@ An entry holds the time, result, operator ID, role, address and browser. There
 is no ID when no identity was verified and no role when none was granted.
 SQLite keeps the latest 500 `denied` and `signin_failed` entries and,
 separately, the latest 500 others, because anyone who can reach the console can
-cause refused sign-ins. Entries survive restarts and have no age limit.
+cause refused sign-ins. Entries survive restarts and have no age limit. They are
+listed in the order they were saved, so a session ended the moment it was created
+can show `signed_in` as newer than `ended`. The session list shows who is signed
+in now.
 
 Nothing is added when a session expires or is replaced, when a request is
 stopped by the rate limit, when the provider cannot be reached as a sign-in

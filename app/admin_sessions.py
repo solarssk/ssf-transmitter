@@ -272,12 +272,12 @@ class Sessions:
         self._active = {k: v for k, v in self._active.items() if v.expires > now}
         return list(self._active.values())
 
-    def end(self, handles: Collection[str]) -> None:
+    def end(self, targets: Collection[Session]) -> None:
         now = time.monotonic()
         self._ended = {k: v for k, v in self._ended.items() if v[1] > now}
-        for session in self._active.values():
-            if session.handle in handles:
-                self._ended[session.subject] = (self._order, now + _LOGIN_TTL)
+        # Read from the chosen sessions: an expired one may have left _active while the end was written.
+        self._ended.update({s.subject: (self._order, now + _LOGIN_TTL) for s in targets})
+        handles = {s.handle for s in targets}
         self._active = {k: v for k, v in self._active.items() if v.handle not in handles}
 
     @property

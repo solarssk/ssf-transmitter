@@ -226,9 +226,8 @@ async def _verify_receiver(state: Integrations, candidate: database.Stream, auth
         candidate.endpoint_url,
         allowed_hosts=state.cfg.ssf_allowed_receiver_hosts or None,
     )
-    # The session may have been ended while the endpoint was being checked.
-    await authority.check_before_dispatch()
-    if not await streams.push_verification_set(candidate):
+    # The sender resolves the endpoint again, so it checks the session after that, right before sending.
+    if not await streams.push_verification_set(candidate, authorize_write=authority.check_before_dispatch):
         raise HTTPException(502, "Verification failed")
 
 

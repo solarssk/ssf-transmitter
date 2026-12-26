@@ -65,25 +65,24 @@ def _require_admin(request: Request) -> Session:
 async def _end(request: Request, actor: Session, selected: Callable[[Session], bool], action: str) -> int:
     """End the selected sessions, record them and audit the action in one commit."""
     sessions: Sessions = request.app.state.admin_sessions
-    handles: set[str] = set()
+    targets: list[Session] = []
     try:
         async with aiosqlite.connect(database.settings.database_path) as db:
             await db.execute("BEGIN IMMEDIATE")
 
             async def write() -> None:
                 # Chosen under the commit lock, so nobody signs in or out between this and the commit.
-                targets = [s for s in sessions.active() if selected(s)]
+                targets.extend(s for s in sessions.active() if selected(s))
                 if targets:
-                    handles.update(t.handle for t in targets)
                     await audit_change(db, actor.subject, [action], int(time.time()))
                     entries = [SignIn(SignInResult.ENDED, t.client, t.subject, t.role) for t in targets]
                     await admin_sign_ins.append(db, entries)
 
-            await AdminWrite(request, actor).commit(db, lambda: sessions.end(handles), prepare=write)
+            await AdminWrite(request, actor).commit(db, lambda: sessions.end(targets), prepare=write)
     except aiosqlite.Error, OSError:
         logger.warning("Could not end console sessions")
         raise HTTPException(503, "Unable to end sessions") from None
-    return len(handles)
+    return len(targets)
 
 
 @sessions_router.get(

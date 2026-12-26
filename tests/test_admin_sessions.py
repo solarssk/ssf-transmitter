@@ -283,7 +283,7 @@ def test_times_follow_activity_and_expiry_removes_the_session_from_the_list(stor
 def test_ending_drops_only_the_named_sessions(store):
     first, one = establish(store, [ADMIN], subject="first")
     second, two = establish(store, [VIEWER], subject="second")
-    store.end({two.handle})
+    store.end([two])
     assert store.lookup(second) is None
     assert store.lookup(first) is one
     assert store.active() == [one]

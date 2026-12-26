@@ -648,7 +648,7 @@ def test_receiver_compare_again_after_verification(settings_client, provider, mo
     headers = _admin_headers(client, provider)
     state = client.get(CONNECTIONS).json()["receiver"]
 
-    async def concurrent(stream):
+    async def concurrent(stream, **_kwargs):
         await database.save_stream(replace(stream, aud="other"))
         return True
 
@@ -859,7 +859,7 @@ def test_receiver_queue_changes_during_verification(settings_client, provider, m
     assert client.patch(RECEIVER, headers=headers, json=proposal).status_code == 200
     state = client.get(CONNECTIONS).json()["receiver"]
 
-    async def concurrent(stream):
+    async def concurrent(stream, **_kwargs):
         current = await database.get_first_stream()
         assert current is not None
         monkeypatch.setattr(outbox, "sign_set", lambda **kwargs: "synthetic-set")
@@ -906,7 +906,7 @@ def test_receiver_revocation_during_verification_rolls_back(settings_client, pro
     state = client.get(CONNECTIONS).json()["receiver"]
     cookie = client.cookies.get(SESSION_COOKIE)
 
-    async def verify(_stream):
+    async def verify(_stream, **_kwargs):
         client.app.state.admin_sessions.logout(Response(), cookie, "")
         return True
 
@@ -1502,13 +1502,13 @@ def test_ended_session_cannot_finish_a_write_already_in_flight(settings_client, 
     admin, headers = _operator(settings_client, provider, "admin")
     state = admin.get(CONNECTIONS).json()["webhook"]
     sessions = settings_client.app.state.admin_sessions
-    [handle] = [s.handle for s in sessions.active()]
+    [target] = sessions.active()
     original = Request.stream
 
     async def ended_during_upload(request):
         async for part in original(request):
             if part and request.url.path.endswith("/admin/webhook"):
-                sessions.end({handle})
+                sessions.end([target])
             yield part
 
     monkeypatch.setattr(Request, "stream", ended_during_upload)
@@ -1651,7 +1651,7 @@ def test_signing_out_a_session_that_just_ended_adds_no_entry(settings_client, pr
     async def ended_after_the_check(request, **kwargs):
         session = await check(request, **kwargs)
         # An administrator ends the session before the sign-out takes the lock.
-        request.app.state.admin_sessions.end({session.handle})
+        request.app.state.admin_sessions.end([session])
         return session
 
     monkeypatch.setattr(console_routes, "require_write", ended_after_the_check)
@@ -1716,27 +1716,88 @@ def test_sessions_to_end_are_chosen_when_the_end_commits(settings_client, provid
     assert _rows("SELECT actor FROM console_sign_ins WHERE result = 'ended'") == [(actor_digest("arriving"),)]
 
 
+def _answer_requests(monkeypatch, response):
+    """Answer outbound HTTP with `response` and return the requests that went out."""
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return response
+
+    client_class = httpx._client.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client_class(transport=httpx.MockTransport(handler), **kw))
+    return requests
+
+
 def test_receiver_is_not_contacted_once_the_session_is_ended(settings_client, provider, monkeypatch):
-    from app.routes import console
+    from app.events import pusher
 
-    headers = _admin_headers(settings_client, provider)
-    state = settings_client.get(CONNECTIONS).json()["receiver"]
-    push = AsyncMock(return_value=True)
-    monkeypatch.setattr("app.routes.streams.push_verification_set", push)
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    store = client.app.state.admin_sessions
+    supported = client.get(CONNECTIONS).json()["receiver"]["supported"]
+    end_during_lookup = []
+
+    def revalidate(_url):
+        if end_during_lookup:
+            store.end(store.active())
+        return True
+
+    def change(action, **values):
+        revision = client.get(CONNECTIONS).json()["receiver"]["revision"]
+        return client.patch(RECEIVER, json={"revision": revision, "action": action, **values}, headers=headers)
+
+    # The real sender: its endpoint lookup is the last wait before the request goes out.
+    monkeypatch.setattr("app.routes.streams.push_verification_set", pusher.push_verification_set)
+    monkeypatch.setattr(pusher, "_revalidate_endpoint", revalidate)
+    requests = _answer_requests(monkeypatch, httpx.Response(202))
+    proposal = {"audience": "apple", "endpoint": "https://receiver.example.org/events", "events": supported}
+    assert change("register", **proposal).status_code == 200
+    assert len(requests) == 1
+    end_during_lookup.append(True)
+    assert change("verify").status_code == 401
+    assert len(requests) == 1
+
+
+def test_apple_code_is_not_redeemed_once_the_session_is_ended(settings_client, provider, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    redirect = client.post(CONNECT, headers=headers)
+    state = parse_qs(urlsplit(redirect.headers["location"]).query)["state"][0]
+    store = client.app.state.admin_sessions
+    lock = apple_scim.token_lock
+
+    @asynccontextmanager
+    async def ended_while_waiting():
+        async with lock():
+            store.end(store.active())
+            yield
+
+    monkeypatch.setattr(apple_scim, "token_lock", ended_while_waiting)
+    requests = _answer_requests(monkeypatch, httpx.Response(200, json={"access_token": "new-apple-grant"}))
+    assert client.get(APPLE_CALLBACK, params={"state": state, "code": "apple-code"}).status_code == 401
+    assert requests == []
+
+
+def test_a_session_that_lapses_during_the_end_still_bars_its_sign_in(settings_client, provider, monkeypatch):
+    from app.routes import console_sessions
+
+    admin, headers = _operator(settings_client, provider, "admin")
+    _operator(settings_client, provider, "target")
+    url = SESSIONS_URL + "/" + _handle_of(admin, "target")
+    elsewhere = TestClient(settings_client.app, base_url=ORIGIN, follow_redirects=False)
+    provider.claims = {"sub": "target", "groups": [ADMIN]}
+    under_way = provider.start(elsewhere)
     store = settings_client.app.state.admin_sessions
-    validate = console.validate_receiver_endpoint_url
+    audit = console_sessions.audit_change
 
-    def ended_during_the_check(url, **kwargs):
-        store.end({session.handle for session in store.active()})
-        validate(url, **kwargs)
+    async def lapse_during_the_write(*args):
+        # What a concurrent lookup or list does once the session has expired.
+        store._active = {k: v for k, v in store._active.items() if v.subject != "target"}
+        return await audit(*args)
 
-    monkeypatch.setattr(console, "validate_receiver_endpoint_url", ended_during_the_check)
-    payload = {
-        "revision": state["revision"],
-        "action": "register",
-        "audience": "apple",
-        "endpoint": "https://receiver.example.org/events",
-        "events": state["supported"],
-    }
-    assert settings_client.patch(RECEIVER, json=payload, headers=headers).status_code == 401
-    push.assert_not_awaited()
+    monkeypatch.setattr(console_sessions, "audit_change", lapse_during_the_write)
+    assert admin.delete(url, headers=headers).status_code == 204
+    assert elsewhere.get(CALLBACK, params=under_way).status_code == 403
