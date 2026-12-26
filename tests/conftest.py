@@ -37,7 +37,7 @@ def mock_preflight(monkeypatch):
 def mock_push_verification_set(monkeypatch):
     """Prevent real outbound HTTP calls during stream creation tests."""
 
-    async def _always_ok(stream) -> bool:
+    async def _always_ok(stream, **_kwargs) -> bool:
         return True
 
     monkeypatch.setattr("app.routes.streams.push_verification_set", _always_ok)

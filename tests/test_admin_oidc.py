@@ -184,7 +184,7 @@ def test_login_pkce_session_logout_and_machine_isolation(browser, provider, capl
     assert browser.get(BASE + "/ssf/status").status_code == 401
     info = browser.get(SESSION)
     assert info.headers["cache-control"] == "no-store"
-    assert set(info.json()) == {"role", "csrf"}
+    assert set(info.json()) == {"role", "csrf", "expires_at"}
     assert info.json()["role"] == "admin"
     html = browser.get(CONSOLE)
     assert CONNECT in html.text
@@ -648,7 +648,7 @@ def test_receiver_compare_again_after_verification(settings_client, provider, mo
     headers = _admin_headers(client, provider)
     state = client.get(CONNECTIONS).json()["receiver"]
 
-    async def concurrent(stream):
+    async def concurrent(stream, **_kwargs):
         await database.save_stream(replace(stream, aud="other"))
         return True
 
@@ -859,7 +859,7 @@ def test_receiver_queue_changes_during_verification(settings_client, provider, m
     assert client.patch(RECEIVER, headers=headers, json=proposal).status_code == 200
     state = client.get(CONNECTIONS).json()["receiver"]
 
-    async def concurrent(stream):
+    async def concurrent(stream, **_kwargs):
         current = await database.get_first_stream()
         assert current is not None
         monkeypatch.setattr(outbox, "sign_set", lambda **kwargs: "synthetic-set")
@@ -1025,7 +1025,7 @@ def test_receiver_revocation_during_verification_rolls_back(settings_client, pro
     state = client.get(CONNECTIONS).json()["receiver"]
     cookie = client.cookies.get(SESSION_COOKIE)
 
-    async def verify(_stream):
+    async def verify(_stream, **_kwargs):
         client.app.state.admin_sessions.logout(Response(), cookie, "")
         return True
 
@@ -1438,3 +1438,485 @@ def test_queue_review_is_bound_to_receiver_configuration(settings_client, provid
     )
     assert response.status_code == 409
     assert asyncio.run(database.read_queue_recovery()).blocked == 1
+
+
+SESSIONS_URL = CONSOLE + "/sessions"
+END_OTHERS = SESSIONS_URL + "/end-others"
+SIGN_INS = CONSOLE + "/sign-ins"
+SESSION_CONTROL = (
+    ("GET", SESSIONS_URL),
+    ("GET", SIGN_INS),
+    ("DELETE", SESSIONS_URL + "/unknown"),
+    ("POST", END_OTHERS),
+)
+
+
+def _operator(app_client, provider, subject, *, groups=(ADMIN,), name=None, address="203.0.113.10", agent="Test"):
+    """A separate browser, signed in as another operator."""
+    client = TestClient(
+        app_client.app, base_url=ORIGIN, follow_redirects=False, client=(address, 5000), headers={"User-Agent": agent}
+    )
+    provider.claims = {"sub": subject, "groups": list(groups), **({"name": name} if name else {})}
+    assert provider.login(client).status_code == 303
+    return client, {CSRF: client.get(SESSION).json()["csrf"]}
+
+
+def _sessions(client):
+    response = client.get(SESSIONS_URL)
+    assert response.status_code == 200
+    return response.json()["sessions"]
+
+
+def _handle_of(client, subject):
+    from app.runtime_settings import actor_digest
+
+    [entry] = [e for e in _sessions(client) if e["actor"] == actor_digest(subject)]
+    return entry["handle"]
+
+
+def _rows(sql):
+    import sqlite3
+    from contextlib import closing
+
+    from app import database
+
+    with closing(sqlite3.connect(database.settings.database_path)) as db:
+        return db.execute(sql).fetchall()
+
+
+def _audit():
+    return _rows("SELECT actor, fields FROM settings_audit ORDER BY revision")
+
+
+def test_session_control_is_for_administrators_only(settings_client, provider):
+    anonymous = settings_client
+    machine = {"Authorization": f"Bearer {config.settings.ssf_management_token}"}
+    for method, url in SESSION_CONTROL:
+        assert anonymous.request(method, url, headers=machine).status_code == 401
+    viewer, headers = _operator(anonymous, provider, "viewer", groups=[VIEWER])
+    admin, _ = _operator(anonymous, provider, "admin")
+    for method, url in SESSION_CONTROL:
+        assert viewer.request(method, url, headers=headers).status_code == 403
+    for url in (SESSIONS_URL + "/" + _handle_of(admin, "admin"), END_OTHERS):
+        method = "POST" if url == END_OTHERS else "DELETE"
+        assert viewer.request(method, url, headers=headers).status_code == 403
+    assert admin.get(SESSION).status_code == viewer.get(SESSION).status_code == 200
+
+
+def test_session_list_describes_sessions_without_credentials(settings_client, provider, caplog):
+    from pathlib import Path
+
+    from app import database
+    from app.runtime_settings import actor_digest
+
+    agent = "Browser/" + "x" * 600
+    viewer, _ = _operator(settings_client, provider, "private-viewer", groups=[VIEWER], address="198.51.100.4")
+    admin, headers = _operator(
+        settings_client, provider, "private-admin", name="Private Person", address="203.0.113.5", agent=agent
+    )
+    response = admin.get(SESSIONS_URL)
+    body = response.json()
+    assert (body["slots"], body["admin_reserve"]) == (256, 16)
+    current, other = body["sessions"]
+    assert set(current) == {
+        "handle",
+        "current",
+        "actor",
+        "name",
+        "role",
+        "signed_in_at",
+        "last_seen_at",
+        "expires_at",
+        "address",
+        "user_agent",
+    }
+    assert (current["current"], other["current"]) == (True, False)
+    assert (current["role"], other["role"]) == ("admin", "viewer")
+    assert (current["name"], other["name"]) == ("Private Person", None)
+    assert current["actor"] == actor_digest("private-admin")
+    assert (current["address"], other["address"]) == ("203.0.113.5", "198.51.100.4")
+    assert current["user_agent"] == agent[:256]
+    assert current["expires_at"] == admin.get(SESSION).json()["expires_at"]
+    assert current["expires_at"] - current["signed_in_at"] == 1800
+    assert current["signed_in_at"] <= current["last_seen_at"] <= current["expires_at"]
+    secrets = [c.cookies[SESSION_COOKIE] for c in (admin, viewer)]
+    secrets += [headers[CSRF], viewer.get(SESSION).json()["csrf"], "private-admin", "private-viewer", "private-access"]
+    for private in secrets:
+        assert private not in response.text
+    for entry in (current, other):
+        impostor = TestClient(settings_client.app, base_url=ORIGIN, follow_redirects=False)
+        impostor.cookies.set(SESSION_COOKIE, entry["handle"])
+        assert impostor.get(SESSION).status_code == 401
+    stored = Path(database.settings.database_path).read_bytes()
+    for private in ("Private Person", "private-admin", "private-viewer"):
+        assert private.encode() not in stored
+        assert private not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("claims", "name"),
+    [
+        ({"name": "  Jane\x00 Doe\n "}, "Jane Doe"),
+        ({"name": "n" * 500}, "n" * 128),
+        ({"name": " ", "preferred_username": "jdoe"}, "jdoe"),
+        ({"name": ["Jane"], "preferred_username": {"a": 1}}, None),
+    ],
+)
+def test_session_name_comes_from_bounded_text_claims(browser, provider, claims, name):
+    provider.claims.update(claims)
+    assert provider.login(browser).status_code == 303
+    assert [s.name for s in browser.app.state.admin_sessions.active()] == [name]
+
+
+def test_ending_a_session_takes_effect_on_its_next_request(settings_client, provider):
+    from app.runtime_settings import actor_digest
+
+    target, target_headers = _operator(settings_client, provider, "target", address="198.51.100.9", agent="Old")
+    admin, headers = _operator(settings_client, provider, "admin")
+    url = SESSIONS_URL + "/" + _handle_of(admin, "target")
+    for wrong in ({}, {CSRF: "wrong"}, target_headers):
+        assert admin.delete(url, headers=wrong).status_code == 403
+    assert target.get(SESSION).status_code == 200
+    assert _audit() == []
+    assert admin.delete(url, headers=headers).status_code == 204
+    assert target.get(SESSION).status_code == 401
+    assert target.get(CONSOLE + "/overview").status_code == 401
+    assert target.get(CONNECTIONS).status_code == 401
+    assert target.patch(HOOK, json={}, headers=target_headers).status_code == 401
+    assert "Continue with SSO" in target.get(CONSOLE, headers={"Accept": "text/html"}).text
+    assert _audit() == [(actor_digest("admin"), '["session.end"]')]
+    [ended, *_] = admin.get(SIGN_INS).json()["entries"]
+    assert ended["result"] == "ended"
+    assert (ended["actor"], ended["role"], ended["you"]) == (actor_digest("target"), "admin", False)
+    assert (ended["address"], ended["user_agent"]) == ("198.51.100.9", "Old")
+    assert admin.delete(url, headers=headers).status_code == 404
+    own = SESSIONS_URL + "/" + _handle_of(admin, "admin")
+    assert admin.delete(own, headers=headers).status_code == 409
+    assert admin.get(SESSION).status_code == 200
+    assert len(_audit()) == 1
+
+
+def test_ending_all_other_sessions_keeps_only_the_callers(settings_client, provider):
+    from app.runtime_settings import actor_digest
+
+    first, _ = _operator(settings_client, provider, "first")
+    second, _ = _operator(settings_client, provider, "second", groups=[VIEWER])
+    admin, headers = _operator(settings_client, provider, "admin")
+    for wrong in ({}, {CSRF: "wrong"}):
+        assert admin.post(END_OTHERS, headers=wrong).status_code == 403
+    assert first.get(SESSION).status_code == second.get(SESSION).status_code == 200
+    assert admin.post(END_OTHERS, headers=headers).json() == {"ended": 2}
+    assert first.get(SESSION).status_code == second.get(SESSION).status_code == 401
+    assert [e["current"] for e in _sessions(admin)] == [True]
+    assert _audit() == [(actor_digest("admin"), '["session.end_others"]')]
+    ended = [e for e in admin.get(SIGN_INS).json()["entries"] if e["result"] == "ended"]
+    assert {e["actor"] for e in ended} == {actor_digest("first"), actor_digest("second")}
+    assert admin.post(END_OTHERS, headers=headers).json() == {"ended": 0}
+    assert len(_audit()) == 1
+
+
+def test_ended_session_cannot_finish_a_write_already_in_flight(settings_client, provider, monkeypatch):
+    from starlette.requests import Request
+
+    admin, headers = _operator(settings_client, provider, "admin")
+    state = admin.get(CONNECTIONS).json()["webhook"]
+    sessions = settings_client.app.state.admin_sessions
+    [target] = sessions.active()
+    original = Request.stream
+
+    async def ended_during_upload(request):
+        async for part in original(request):
+            if part and request.url.path.endswith("/admin/webhook"):
+                sessions.end([target])
+            yield part
+
+    monkeypatch.setattr(Request, "stream", ended_during_upload)
+    payload = {"revision": state["revision"], "mode": state["mode"], "enabled": False}
+    assert admin.patch(HOOK, json=payload, headers=headers).status_code == 401
+    assert settings_client.app.state.integrations.webhook.enabled
+    assert _audit() == []
+
+
+def test_sessions_stay_when_ending_cannot_be_audited(settings_client, provider, monkeypatch):
+    import aiosqlite
+
+    from app.routes import console_sessions
+
+    target, _ = _operator(settings_client, provider, "target")
+    admin, headers = _operator(settings_client, provider, "admin")
+    handle = _handle_of(admin, "target")
+    monkeypatch.setattr(console_sessions, "audit_change", AsyncMock(side_effect=aiosqlite.OperationalError("private")))
+    for method, url in (("DELETE", SESSIONS_URL + "/" + handle), ("POST", END_OTHERS)):
+        response = admin.request(method, url, headers=headers)
+        assert response.status_code == 503
+        assert "private" not in response.text
+    assert target.get(SESSION).status_code == 200
+    assert _rows("SELECT COUNT(*) FROM console_sign_ins WHERE result = 'ended'") == [(0,)]
+
+
+@pytest.mark.parametrize(("method", "path", "allowed"), [("DELETE", "/unknown-{}", 10), ("POST", "/end-others", 5)])
+def test_ending_sessions_is_rate_limited(settings_client, provider, monkeypatch, method, path, allowed):
+    from app.rate_limit import limiter
+
+    admin, headers = _operator(settings_client, provider, "admin")
+    monkeypatch.setattr(limiter, "enabled", True)
+    limiter.reset()
+    # A different handle each time must not open a fresh allowance.
+    statuses = [
+        admin.request(method, SESSIONS_URL + path.format(i), headers=headers).status_code for i in range(allowed + 1)
+    ]
+    assert statuses[-1] == 429
+    assert 429 not in statuses[:-1]
+    limiter.reset()
+
+
+def test_sign_in_history_records_each_outcome(settings_client, provider):
+    from pathlib import Path
+
+    from app import database
+    from app.runtime_settings import actor_digest
+
+    admin, headers = _operator(settings_client, provider, "private-admin", name="Private Person", agent="Admin agent")
+    stranger = TestClient(settings_client.app, base_url=ORIGIN, follow_redirects=False)
+    provider.claims = {"sub": "private-stranger", "groups": []}
+    assert provider.login(stranger).status_code == 403
+    assert stranger.get(CALLBACK, params={"code": "private-code", "state": "unknown"}).status_code == 400
+    assert stranger.get(CALLBACK, params={**provider.start(stranger), "iss": "wrong"}).status_code == 400
+    assert stranger.get(CALLBACK, params={**provider.start(stranger), "error": "access_denied"}).status_code == 400
+    provider.reject = True
+    assert provider.login(stranger).status_code == 401
+    provider.reject = False
+    assert admin.post(LOGOUT, headers=headers).status_code == 303
+    provider.claims = {"sub": "private-admin", "groups": [ADMIN]}
+    assert provider.login(admin).status_code == 303
+
+    entries = admin.get(SIGN_INS).json()["entries"]
+    assert [e["result"] for e in entries] == [
+        "signed_in",
+        "signed_out",
+        "signin_failed",
+        "signin_failed",
+        "signin_failed",
+        "signin_failed",
+        "denied",
+        "signed_in",
+    ]
+    signed_in, signed_out, *failed, denied, first = entries
+    admin_actor = actor_digest("private-admin")
+    for entry in (signed_in, signed_out, first):
+        assert (entry["actor"], entry["role"], entry["you"]) == (admin_actor, "admin", True)
+        assert (entry["address"], entry["user_agent"]) == ("203.0.113.10", "Admin agent")
+    assert (denied["actor"], denied["role"], denied["you"]) == (actor_digest("private-stranger"), None, False)
+    for entry in failed:
+        assert (entry["actor"], entry["role"], entry["you"]) == (None, None, False)
+    # The test client's peer name is not an address.
+    assert denied["address"] is None
+    assert denied["user_agent"] == "testclient"
+    assert [e["occurred_at"] for e in entries] == sorted((e["occurred_at"] for e in entries), reverse=True)
+    stored = Path(database.settings.database_path).read_bytes()
+    for private in ("Private Person", "private-admin", "private-stranger", "private-code"):
+        assert private.encode() not in stored
+
+
+def test_capacity_refusal_is_recorded_with_the_operator(settings_client, provider, monkeypatch):
+    from app.runtime_settings import actor_digest
+
+    with monkeypatch.context() as full:
+        full.setattr(admin_sessions, "_MAX_SESSIONS", 0)
+        assert provider.login(settings_client).status_code == 503
+    assert provider.login(settings_client).status_code == 303
+    [_, refused] = settings_client.get(SIGN_INS).json()["entries"]
+    assert (refused["result"], refused["role"]) == ("signin_failed", "admin")
+    assert refused["actor"] == actor_digest("private-subject")
+
+
+def test_refused_sign_ins_cannot_push_out_successful_ones(settings_client, provider, monkeypatch):
+    from app import admin_sign_ins
+
+    monkeypatch.setattr(admin_sign_ins, "_HISTORY_LIMIT", 3)
+    admin, _ = _operator(settings_client, provider, "admin")
+    anonymous = TestClient(settings_client.app, base_url=ORIGIN, follow_redirects=False)
+    for _ in range(10):
+        assert anonymous.get(CALLBACK).status_code == 400
+    results = [e["result"] for e in admin.get(SIGN_INS).json()["entries"]]
+    assert results == ["signin_failed"] * 3 + ["signed_in"]
+
+
+def test_testing_new_sign_in_settings_is_not_a_sign_in(settings_client, provider):
+    admin, headers = _operator(settings_client, provider, "admin")
+    payload = admin.get(CONNECTIONS).json()["oidc"]
+    del payload["callback"]
+
+    def trial(**outcome):
+        response = admin.patch(TRIAL, json=payload, headers=headers)
+        provider.params = {k: v[0] for k, v in parse_qs(urlsplit(response.json()["url"]).query).items()}
+        return admin.get(CALLBACK, params={"state": provider.params["state"], "code": "private-code", **outcome})
+
+    assert trial(error="access_denied").status_code == 400
+    provider.claims["groups"] = []
+    assert trial().status_code == 403
+    provider.claims["groups"] = [ADMIN]
+    assert trial().status_code == 303
+    assert admin.get(SESSION).status_code == 401
+    assert _rows("SELECT result FROM console_sign_ins") == [("signed_in",)]
+
+
+def test_signing_out_a_session_that_just_ended_adds_no_entry(settings_client, provider, monkeypatch):
+    from app.routes import admin as console_routes
+
+    operator, headers = _operator(settings_client, provider, "operator")
+    check = console_routes.require_write
+
+    async def ended_after_the_check(request, **kwargs):
+        session = await check(request, **kwargs)
+        # An administrator ends the session before the sign-out takes the lock.
+        request.app.state.admin_sessions.end([session])
+        return session
+
+    monkeypatch.setattr(console_routes, "require_write", ended_after_the_check)
+    assert operator.post(LOGOUT, headers=headers).status_code == 303
+    assert _rows("SELECT result FROM console_sign_ins") == [("signed_in",)]
+
+
+def test_unavailable_history_does_not_block_sign_in_or_out(settings_client, provider, caplog):
+    admin, headers = _operator(settings_client, provider, "private-admin")
+    _rows("DROP TABLE console_sign_ins")
+    response = admin.get(SIGN_INS)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Unable to load sign-in history"}
+    assert admin.post(LOGOUT, headers=headers).status_code == 303
+    assert provider.login(admin).status_code == 303
+    assert "Could not save console sign-in history" in caplog.text
+    assert "private-admin" not in caplog.text
+
+
+def test_a_sign_in_already_under_way_does_not_undo_an_end(settings_client, provider):
+    admin, headers = _operator(settings_client, provider, "admin")
+    _operator(settings_client, provider, "target")
+    url = SESSIONS_URL + "/" + _handle_of(admin, "target")
+    elsewhere = TestClient(settings_client.app, base_url=ORIGIN, follow_redirects=False)
+    provider.claims = {"sub": "target", "groups": [ADMIN]}
+    under_way = provider.start(elsewhere)
+    assert admin.delete(url, headers=headers).status_code == 204
+    assert elsewhere.get(CALLBACK, params=under_way).status_code == 403
+    assert elsewhere.get(SESSION).status_code == 401
+    assert provider.login(elsewhere).status_code == 303
+
+
+def test_sessions_to_end_are_chosen_when_the_end_commits(settings_client, provider, monkeypatch):
+    import time
+
+    from starlette.responses import Response
+
+    from app.runtime_settings import actor_digest
+
+    admin, headers = _operator(settings_client, provider, "admin")
+    leaving, _ = _operator(settings_client, provider, "leaving")
+    url = SESSIONS_URL + "/" + _handle_of(admin, "leaving")
+    commit = admin_sessions.AdminWrite.commit
+    during_the_wait = []
+
+    async def after_a_wait(write, *args, **kwargs):
+        while during_the_wait:
+            during_the_wait.pop()(write.sessions)
+        await commit(write, *args, **kwargs)
+
+    def sign_in(store):
+        login = store.begin(Response())
+        store.establish(Response(), subject="arriving", groups=[ADMIN], issued_at=int(time.time()), login=login)
+
+    monkeypatch.setattr(admin_sessions.AdminWrite, "commit", after_a_wait)
+    during_the_wait.append(lambda store: store.logout(Response(), leaving.cookies[SESSION_COOKIE], ""))
+    assert admin.delete(url, headers=headers).status_code == 404
+    assert _audit() == []
+    during_the_wait.append(sign_in)
+    assert admin.post(END_OTHERS, headers=headers).json() == {"ended": 1}
+    assert [s.subject for s in settings_client.app.state.admin_sessions.active()] == ["admin"]
+    assert _rows("SELECT actor FROM console_sign_ins WHERE result = 'ended'") == [(actor_digest("arriving"),)]
+
+
+def _answer_requests(monkeypatch, response):
+    """Answer outbound HTTP with `response` and return the requests that went out."""
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return response
+
+    client_class = httpx._client.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client_class(transport=httpx.MockTransport(handler), **kw))
+    return requests
+
+
+def test_receiver_is_not_contacted_once_the_session_is_ended(settings_client, provider, monkeypatch):
+    from app.events import pusher
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    store = client.app.state.admin_sessions
+    supported = client.get(CONNECTIONS).json()["receiver"]["supported"]
+    end_during_lookup = []
+
+    def revalidate(_url):
+        if end_during_lookup:
+            store.end(store.active())
+        return True
+
+    def change(action, **values):
+        revision = client.get(CONNECTIONS).json()["receiver"]["revision"]
+        return client.patch(RECEIVER, json={"revision": revision, "action": action, **values}, headers=headers)
+
+    # The real sender: its endpoint lookup is the last wait before the request goes out.
+    monkeypatch.setattr("app.routes.streams.push_verification_set", pusher.push_verification_set)
+    monkeypatch.setattr(pusher, "_revalidate_endpoint", revalidate)
+    requests = _answer_requests(monkeypatch, httpx.Response(202))
+    proposal = {"audience": "apple", "endpoint": "https://receiver.example.org/events", "events": supported}
+    assert change("register", **proposal).status_code == 200
+    assert len(requests) == 1
+    end_during_lookup.append(True)
+    assert change("verify").status_code == 401
+    assert len(requests) == 1
+
+
+def test_apple_code_is_not_redeemed_once_the_session_is_ended(settings_client, provider, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    client = settings_client
+    headers = _admin_headers(client, provider)
+    redirect = client.post(CONNECT, headers=headers)
+    state = parse_qs(urlsplit(redirect.headers["location"]).query)["state"][0]
+    store = client.app.state.admin_sessions
+    lock = apple_scim.token_lock
+
+    @asynccontextmanager
+    async def ended_while_waiting():
+        async with lock():
+            store.end(store.active())
+            yield
+
+    monkeypatch.setattr(apple_scim, "token_lock", ended_while_waiting)
+    requests = _answer_requests(monkeypatch, httpx.Response(200, json={"access_token": "new-apple-grant"}))
+    assert client.get(APPLE_CALLBACK, params={"state": state, "code": "apple-code"}).status_code == 401
+    assert requests == []
+
+
+def test_a_session_that_lapses_during_the_end_still_bars_its_sign_in(settings_client, provider, monkeypatch):
+    from app.routes import console_sessions
+
+    admin, headers = _operator(settings_client, provider, "admin")
+    _operator(settings_client, provider, "target")
+    url = SESSIONS_URL + "/" + _handle_of(admin, "target")
+    elsewhere = TestClient(settings_client.app, base_url=ORIGIN, follow_redirects=False)
+    provider.claims = {"sub": "target", "groups": [ADMIN]}
+    under_way = provider.start(elsewhere)
+    store = settings_client.app.state.admin_sessions
+    audit = console_sessions.audit_change
+
+    async def lapse_during_the_write(*args):
+        # What a concurrent lookup or list does once the session has expired.
+        store._active = {k: v for k, v in store._active.items() if v.subject != "target"}
+        return await audit(*args)
+
+    monkeypatch.setattr(console_sessions, "audit_change", lapse_during_the_write)
+    assert admin.delete(url, headers=headers).status_code == 204
+    assert elsewhere.get(CALLBACK, params=under_way).status_code == 403
