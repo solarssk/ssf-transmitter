@@ -19,6 +19,11 @@ Versioning: [Semantic Versioning](https://semver.org/)
 - Record stream and delivery queue changes made with the management token in the redacted configuration audit, as `management-api`. See [audit entries](docs/API.md#audit-entries).
 
 ### Security
+- Stop receiver tokens reaching the logs when a SET push fails. Push failures now log the error type, with detail
+  only for network and timeout errors. If earlier logs contain `Illegal header value`, `illegal header line` or
+  `illegal status line`, they may hold the receiver token: rotate it and submit the new one.
+- Reject management API receiver tokens that are not printable ASCII or have surrounding whitespace (`422`), as the
+  console already does. `422` responses on every endpoint no longer include the request's `input` or `ctx`.
 - Reject console configuration writes if the administrator session was revoked while receiving the request body.
 - Encrypt Apple SCIM grants in SQLite. Startup migrates existing credentials automatically. Back up the database and preserve the current key source. See [key management](docs/Key-Management.md#apple-scim-credentials) before rollback.
 - Stop `PATCH /ssf/streams` sending the stored receiver token to a new URL. While a token is stored, a request that changes `delivery.endpoint_url` must include `delivery.endpoint_url_token` (`""` if the new receiver uses none), otherwise it returns `400`. Update API clients that change only the URL. If a token already reached a host you do not trust, rotate it.

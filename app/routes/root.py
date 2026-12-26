@@ -7,6 +7,7 @@ import os
 from collections.abc import Mapping
 
 from fastapi import APIRouter, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -104,7 +105,13 @@ async def service_root(request: Request):
 
 
 def register_exception_handlers(app) -> None:
-    """Register a 404 handler with HTML/JSON content negotiation."""
+    """Register a 404 handler with HTML/JSON content negotiation and a non-echoing 422 handler."""
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+        """Say which field failed without echoing the submitted value, which may be a credential."""
+        errors = [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]
+        return JSONResponse({"detail": errors}, status_code=422)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
