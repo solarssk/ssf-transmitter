@@ -3,6 +3,7 @@
 import asyncio
 import logging
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -84,6 +85,12 @@ async def _echo_header_as_malformed_response(reader, writer):
     writer.close()
 
 
+async def _push(kind, stream):
+    if kind == "signed":
+        return await pusher.push_signed_set(stream, "signed.jwt", "event")
+    return await pusher.push_verification_set(stream)
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("push", ["signed", "verification"])
 @pytest.mark.parametrize("token", [*BAD_TOKENS, CANARY])
@@ -94,10 +101,25 @@ async def test_transport_error_never_logs_stored_token(caplog, push, token):
     stream = Stream("s", "a", url, token, [], "enabled", 1)
     async with server:
         with caplog.at_level(logging.DEBUG, logger="app"):
-            if push == "signed":
-                delivered = await pusher.push_signed_set(stream, "signed.jwt", "event")
-            else:
-                delivered = await pusher.push_verification_set(stream)
+            delivered = await _push(push, stream)
     assert delivered is False
     assert "Failed to push" in caplog.text
+    assert CANARY not in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("push", ["signed", "verification"])
+@pytest.mark.parametrize("error_type", [httpx.ConnectError, httpx.ReadTimeout])
+async def test_network_and_timeout_errors_keep_their_message(monkeypatch, caplog, push, error_type):
+    """Operators need the message to see why delivery failed; these errors do not quote headers."""
+
+    async def fail(*args, **kwargs):
+        raise error_type("receiver unreachable")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fail)
+    stream = Stream("s", "a", "http://127.0.0.1:9/events", CANARY, [], "enabled", 1)
+    with caplog.at_level(logging.DEBUG, logger="app"):
+        delivered = await _push(push, stream)
+    assert delivered is False
+    assert f"error={error_type.__name__}: receiver unreachable" in caplog.text
     assert CANARY not in caplog.text

@@ -187,7 +187,7 @@ async def push_signed_set(stream: Stream, token: str, event_uri: str) -> bool:
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             response = await client.post(stream.endpoint_url, content=token, headers=headers)
     except (httpx.HTTPError, UnicodeError) as exc:
-        logger.error(
+        logger.error(  # NOSONAR - no traceback: it can quote the Authorization header
             "Failed to push SET event_uri=%s aud=%s endpoint_host=%s error=%s",
             event_uri,
             sanitize_for_log(stream.aud),
@@ -259,7 +259,7 @@ async def push_verification_set(stream: Stream, state: str | None = None) -> boo
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             response = await client.post(stream.endpoint_url, content=token, headers=headers)
     except (httpx.HTTPError, UnicodeError) as exc:
-        logger.error(
+        logger.error(  # NOSONAR - no traceback: it can quote the Authorization header
             "Failed to push verification SET aud=%s endpoint_host=%s error=%s",
             sanitize_for_log(stream.aud),
             _safe_host(stream.endpoint_url),
