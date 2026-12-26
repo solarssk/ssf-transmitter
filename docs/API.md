@@ -235,11 +235,13 @@ SSF 1.0 ([§8.1.5](https://openid.net/specs/openid-sharedsignals-framework-1_0.h
 | To `paused` or `disabled` | Before the change is saved, to the current endpoint and audience |
 | To `enabled` | After the change is saved and before held deliveries, to the new configuration |
 
+A stop notice carries the current receiver token. If the same `PATCH` replaces the token and keeps the endpoint URL and audience, the notice carries the replacement; an empty replacement sends it with no token.
+
 The receiver gets one attempt of at most 10 seconds, so the request can take that much longer. A rejection, error or timeout never undoes or blocks the change: the response is the same, and a warning `Receiver did not confirm the stream status` is logged. The SET is not queued or retried, because a late `paused` could arrive after `enabled`. Check the receiver if you see the warning.
 
 A `PATCH` with `status: enabled` sends the SET even if the stream is already enabled. Use it to correct the receiver after that warning, after the service stopped in the middle of a change, or when the log says a stop was announced but not saved.
 
-Nothing is sent for a `PATCH` without `status`, when a stream stays `paused` or `disabled`, when it is deleted, or when startup pauses it because its stored token cannot be decrypted. Stopping such a stream sends the SET only if the same `PATCH` supplies a new token and keeps the endpoint URL and audience; enabling it with a new token does. A `PATCH` that changes the URL without a token is [rejected](#patch-ssfstreams), so the SET never takes the stored token to another URL. Apple Business Manager's handling of this event has not been tested.
+Nothing is sent for a `PATCH` without `status`, when a stream stays `paused` or `disabled`, when it is deleted, or when startup pauses it because its stored token cannot be decrypted. Stopping such a stream sends the SET only if the same `PATCH` supplies a new token (or an empty one) and keeps the endpoint URL and audience; enabling it with a new token does. A `PATCH` that changes the URL without a token is [rejected](#patch-ssfstreams), so the SET never takes the stored token to another URL. Apple Business Manager's handling of this event has not been tested.
 
 ### `GET /ssf/delivery/status`
 

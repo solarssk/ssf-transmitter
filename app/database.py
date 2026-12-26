@@ -555,7 +555,8 @@ async def _stop_notice(payload: dict[str, Any], expected_id: str | None, edit: C
     """Return what to tell the receiver before this patch pauses or disables the stream.
 
     That is the receiver in use now, with the new status. A replacement token for the
-    same endpoint and audience is that receiver's credential, so it is preferred.
+    same endpoint and audience is that receiver's credential, so it is used instead;
+    an empty one means the receiver takes none.
     """
     async with aiosqlite.connect(settings.database_path) as db:
         if edit:
@@ -570,8 +571,9 @@ async def _stop_notice(payload: dict[str, Any], expected_id: str | None, edit: C
     if updated.status in (stream.status, "enabled"):
         return None
     same_receiver = (updated.endpoint_url, updated.aud) == (stream.endpoint_url, stream.aud)
-    token = (updated.endpoint_token if same_receiver else "") or stream.endpoint_token
-    if _stored_token_is_undecryptable(row["endpoint_token"], token):
+    replaced = same_receiver and _replacement_endpoint_token(payload) is not None
+    token = updated.endpoint_token if replaced else stream.endpoint_token
+    if not replaced and _stored_token_is_undecryptable(row["endpoint_token"], token):
         logger.warning(
             "Stream status not sent: the stored receiver token cannot be decrypted stream_id=%s",
             sanitize_for_log(stream.stream_id),

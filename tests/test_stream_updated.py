@@ -215,8 +215,12 @@ async def test_nothing_is_sent_for_another_stream(stream):
         ({}, TOKEN),
         ({"delivery": {"endpoint_url_token": "new-token"}}, "new-token"),
         ({"delivery": {"endpoint_url": ENDPOINT, "endpoint_url_token": "new-token"}}, "new-token"),
+        # An explicitly cleared token must not be replaced by the stored one.
+        ({"delivery": {"endpoint_url_token": ""}}, ""),
+        ({"delivery": {"authorization_header": ""}}, ""),
         # A token for another endpoint or audience is not the current receiver's credential.
         ({"delivery": {"endpoint_url": OTHER_ENDPOINT, "endpoint_url_token": "new-token"}}, TOKEN),
+        ({"delivery": {"endpoint_url": OTHER_ENDPOINT, "endpoint_url_token": ""}}, TOKEN),
         ({"aud": "new-audience", "delivery": {"endpoint_url_token": "new-token"}}, TOKEN),
         ({"aud": "new-audience"}, TOKEN),
     ],
@@ -246,6 +250,17 @@ async def test_unreadable_token_sends_nothing_until_a_new_one_is_supplied(stream
     await database.update_stream({"status": "enabled", "delivery": {"endpoint_url_token": "new-token"}}, notify=notify)
     notice = notify.await_args.args[0]
     assert (notice.status, notice.endpoint_token) == ("enabled", "new-token")
+
+
+@pytest.mark.anyio
+async def test_clearing_an_unreadable_token_still_announces_the_stop(stream, monkeypatch):
+    monkeypatch.setattr(crypto, "settings", replace(crypto.settings, ssf_token_encryption_key="replacement-key"))
+    notify = AsyncMock()
+
+    await database.update_stream({"status": "disabled", "delivery": {"endpoint_url_token": ""}}, notify=notify)
+
+    notice = notify.await_args.args[0]
+    assert (notice.status, notice.endpoint_token) == ("disabled", "")
 
 
 @pytest.mark.anyio
