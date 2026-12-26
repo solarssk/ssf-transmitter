@@ -10,7 +10,8 @@ import os
 import secrets
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -564,6 +565,40 @@ async def _stop_notice(payload: dict[str, Any], expected_id: str | None, edit: C
     return replace(stream, endpoint_token=token, status=updated.status)
 
 
+def _enable_notice(stream: Stream, updated: Stream, payload: dict[str, Any]) -> Stream | None:
+    """Return what to tell the receiver once a patch that asks for ``enabled`` is saved.
+
+    The stream may already be enabled: asking again corrects a receiver left behind.
+    A token kept from before is never announced to another endpoint URL.
+    """
+    if payload.get("status") != "enabled":
+        return None
+    moved = updated.endpoint_url != stream.endpoint_url
+    if moved and updated.endpoint_token and _replacement_endpoint_token(payload) is None:
+        logger.warning(
+            "Stream status not sent: the endpoint URL changed without a new receiver token stream_id=%s",
+            sanitize_for_log(updated.stream_id),
+        )
+        return None
+    return updated
+
+
+@asynccontextmanager
+async def _logging_unsaved_stop(notice: Stream | None) -> AsyncIterator[None]:
+    """Log it when a stop that was announced to the receiver is then not saved."""
+    try:
+        yield
+    except BaseException:
+        if notice:
+            logger.warning(
+                "Stream status announced but not saved stream_id=%s status=%s; "
+                "repeat the change, or set status enabled to correct the receiver",
+                sanitize_for_log(notice.stream_id),
+                notice.status,
+            )
+        raise
+
+
 async def update_stream(
     payload: dict[str, Any],
     *,
@@ -578,12 +613,13 @@ async def update_stream(
     go out. Its result is ignored: the change applies either way.
     """
     async with stream_operation_lock():
-        if notify and (notice := await _stop_notice(payload, expected_id, edit)):
+        notice = await _stop_notice(payload, expected_id, edit) if notify else None
+        if notify and notice:
             if edit:
                 await edit.authority.check_before_dispatch()
             await notify(notice)
 
-        async with aiosqlite.connect(settings.database_path) as db:
+        async with _logging_unsaved_stop(notice), aiosqlite.connect(settings.database_path) as db:
             await db.execute(_BEGIN_IMMEDIATE)
             if edit:
                 await edit.validate_and_audit(db)
@@ -619,8 +655,8 @@ async def update_stream(
             )
             await _commit_stream(db, edit)
 
-        if notify and updated.status == "enabled" and stream.status != "enabled":
-            await notify(updated)
+        if notify and (announcement := _enable_notice(stream, updated, payload)):
+            await notify(announcement)
 
     logger.info(
         "Updated SSF stream stream_id=%s aud=%s status=%s",

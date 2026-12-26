@@ -226,7 +226,7 @@ If the new token belongs to a different receiver account behind the same URL and
 
 ### Stream Updated SET
 
-SSF 1.0 ([§8.1.5](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-updated-event)) requires a transmitter that changes a stream's status on its own to tell the receiver. Apart from the startup pause noted below, every status change here comes from the operator and sends a `stream-updated` SET with the new `status` and the stream ID in `sub_id`. It is sent even though it is not among the stream's events, and it omits the optional `reason`.
+SSF 1.0 ([§8.1.5](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#name-stream-updated-event)) requires a transmitter that changes a stream's status on its own to tell the receiver. A status change made through the API or the console sends a `stream-updated` SET with the new `status` and the stream ID in `sub_id`, with the exceptions below. It is sent even though it is not among the stream's events, and it omits the optional `reason`.
 
 | Change | When it is sent |
 |---|---|
@@ -235,7 +235,9 @@ SSF 1.0 ([§8.1.5](https://openid.net/specs/openid-sharedsignals-framework-1_0.h
 
 The receiver gets one attempt of at most 10 seconds, so the request can take that much longer. A rejection, error or timeout never undoes or blocks the change: the response is the same, and a warning `Receiver did not confirm the stream status` is logged. The SET is not queued or retried, because a late `paused` could arrive after `enabled`. Check the receiver if you see the warning.
 
-Nothing is sent when the status does not change, when a stream is deleted, or when startup pauses a stream because its stored token cannot be decrypted. Stopping such a stream sends nothing either; enabling it with a new token does. Apple Business Manager's handling of this event has not been tested.
+A `PATCH` with `status: enabled` sends the SET even if the stream is already enabled. Use it to correct the receiver after that warning, after the service stopped in the middle of a change, or when the log says a stop was announced but not saved.
+
+Nothing is sent for a `PATCH` without `status`, when a stream stays `paused` or `disabled`, when it is deleted, or when startup pauses it because its stored token cannot be decrypted. Stopping such a stream sends the SET only if the same `PATCH` supplies a new token and keeps the endpoint URL and audience; enabling it with a new token does. Enabling with a changed URL and no new token sends nothing and logs a warning, so the SET does not carry the stored token to another endpoint. Apple Business Manager's handling of this event has not been tested.
 
 ### `GET /ssf/delivery/status`
 

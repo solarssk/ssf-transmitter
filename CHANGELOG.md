@@ -10,7 +10,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
 ## [Unreleased]
 
 ### Added
-- Send the SSF Stream Updated event when the operator pauses, disables or re-enables the stream, as SSF 1.0 requires. A receiver that rejects or does not answer it never blocks the change, which can take up to 10 seconds longer. Apple's handling of the event is untested. See [Stream Updated SET](docs/API.md#stream-updated-set).
+- Send the SSF Stream Updated event when the operator pauses, disables or re-enables the stream, as SSF 1.0 requires. A receiver that rejects or does not answer it never blocks the change, which can take up to 10 seconds longer. Sending `status: enabled` again repeats the event. Apple's handling of the event is untested. See [Stream Updated SET](docs/API.md#stream-updated-set).
 - Recover blocked SETs or discard deliveries from the console with a queue snapshot, confirmation and redacted audit. Run Apple SCIM on demand with saved settings and see operation/cooldown status, startup preflight and public signing-key metadata.
 - Add a beta [setup guide](docs/Admin-OIDC.md#set-up-ssf) and console tabs for status, SSF streams, webhooks, deliveries, directory sync and OIDC. Administrators can test the receiver, monitor incoming requests, authorize Apple and verify login changes. Encrypted webhook and OIDC settings override deployment defaults. See the [recovery flags](docs/Admin-OIDC.md#change-or-recover-sign-in).
 - Add optional [OIDC console sign-in](docs/Admin-OIDC.md), administrator and viewer groups, local logout and session-bound Apple authorization. Leave disabled for the existing Apple flow. Omit query parameters from Uvicorn access logs.

@@ -21,6 +21,7 @@ from app.events import outbox, pusher
 from app.events.mapper import SESSION_REVOKED, MappedEvent
 
 ENDPOINT = "https://receiver.example.test/events"
+OTHER_ENDPOINT = "https://other.example.test/events"
 TOKEN = "receiver-secret-token"
 MGMT_HEADERS = {"Authorization": f"Bearer {settings.ssf_management_token}"}
 
@@ -34,6 +35,7 @@ def database_path(tmp_path, monkeypatch):
 
 @pytest.fixture
 async def stream(database_path):
+    crypto.ensure_keys()  # without a signing key a send fails before it reaches the receiver
     await database.init_db()
     saved = Stream("stream-updated-test", "receiver-audience", ENDPOINT, TOKEN, [], "enabled", 1)
     await database.save_stream(saved)
@@ -136,16 +138,59 @@ async def test_re_enable_is_announced_before_the_held_events_go_out(stream, monk
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "patch",
-    [{}, {"status": "enabled"}, {"aud": "other-audience"}, {"delivery": {"endpoint_url_token": "new-token"}}],
-)
-async def test_nothing_is_sent_without_a_status_change(stream, patch):
+@pytest.mark.parametrize("patch", [{}, {"aud": "other-audience"}, {"delivery": {"endpoint_url_token": "new-token"}}])
+async def test_nothing_is_sent_without_a_status(stream, patch):
     notify = AsyncMock()
 
     await database.update_stream(patch, notify=notify)
 
     notify.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_enabled_can_be_announced_again_but_a_stop_is_not_repeated(stream):
+    notify = AsyncMock()
+
+    await database.update_stream({"status": "enabled"}, notify=notify)
+    assert notify.await_args.args[0].status == "enabled"
+
+    await database.update_stream({"status": "paused"})
+    notify.reset_mock()
+    await database.update_stream({"status": "paused"}, notify=notify)
+    notify.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("delivery", "announced_tokens"),
+    [
+        ({"endpoint_url": OTHER_ENDPOINT}, []),
+        ({"endpoint_url": OTHER_ENDPOINT, "endpoint_url_token": "new-token"}, ["new-token"]),
+    ],
+)
+async def test_a_stored_token_is_not_announced_to_another_url(stream, caplog, delivery, announced_tokens):
+    await database.update_stream({"status": "paused"})
+    notify = AsyncMock()
+
+    updated = await database.update_stream({"status": "enabled", "delivery": delivery}, notify=notify)
+
+    assert (updated.status, updated.endpoint_url) == ("enabled", OTHER_ENDPOINT)
+    assert [call.args[0].endpoint_token for call in notify.await_args_list] == announced_tokens
+    assert ("without a new receiver token" in caplog.text) is (not announced_tokens)
+
+
+@pytest.mark.anyio
+async def test_a_stop_that_is_announced_but_not_saved_is_logged(stream, monkeypatch, caplog):
+    async def fail(db, edit):
+        raise RuntimeError("synthetic commit failure")
+
+    monkeypatch.setattr(database, "_commit_stream", fail)
+
+    with pytest.raises(RuntimeError, match="synthetic commit failure"):
+        await database.update_stream({"status": "paused"}, notify=AsyncMock())
+
+    assert f"announced but not saved stream_id={stream.stream_id} status=paused" in caplog.text
+    assert (await database.get_stream_by_id(stream.stream_id)).status == "enabled"
 
 
 @pytest.mark.anyio
@@ -176,7 +221,7 @@ async def test_nothing_is_sent_for_another_stream(stream):
         ({"delivery": {"endpoint_url_token": "new-token"}}, "new-token"),
         ({"delivery": {"endpoint_url": ENDPOINT, "endpoint_url_token": "new-token"}}, "new-token"),
         # A token for another endpoint or audience is not the current receiver's credential.
-        ({"delivery": {"endpoint_url": "https://other.example.test/events", "endpoint_url_token": "new-token"}}, TOKEN),
+        ({"delivery": {"endpoint_url": OTHER_ENDPOINT, "endpoint_url_token": "new-token"}}, TOKEN),
         ({"aud": "new-audience", "delivery": {"endpoint_url_token": "new-token"}}, TOKEN),
         ({"aud": "new-audience"}, TOKEN),
     ],
@@ -212,10 +257,17 @@ async def test_unreadable_token_sends_nothing_until_a_new_one_is_supplied(stream
 @pytest.mark.parametrize("status", ["paused", "disabled"])
 @pytest.mark.parametrize("handler", [_refuses, _answers_200, _unreachable])
 async def test_receiver_failure_never_blocks_the_change(stream, monkeypatch, caplog, handler, status):
-    _receiver(monkeypatch, handler)
+    requests = []
+
+    def record(request):
+        requests.append(request)
+        return handler(request)
+
+    _receiver(monkeypatch, record)
 
     updated = await database.update_stream({"status": status}, notify=pusher.push_stream_updated_set)
 
+    assert len(requests) == 1
     assert updated.status == status
     assert (await database.get_stream_by_id(stream.stream_id)).status == status
     assert f"did not confirm the stream status stream_id={stream.stream_id} status={status}" in caplog.text
@@ -224,16 +276,20 @@ async def test_receiver_failure_never_blocks_the_change(stream, monkeypatch, cap
 
 @pytest.mark.anyio
 async def test_silent_receiver_is_abandoned_at_the_deadline(stream, monkeypatch, caplog):
+    requests = []
+
     async def silent(request):
+        requests.append(request)
         await asyncio.sleep(60)
 
     _receiver(monkeypatch, silent)
-    monkeypatch.setattr(pusher, "_STREAM_UPDATED_DEADLINE_SECONDS", 0.05)
+    monkeypatch.setattr(pusher, "_STREAM_UPDATED_DEADLINE_SECONDS", 0.5)
 
     updated = await asyncio.wait_for(
         database.update_stream({"status": "disabled"}, notify=pusher.push_stream_updated_set), timeout=5
     )
 
+    assert len(requests) == 1
     assert updated.status == "disabled"
     assert "did not confirm the stream status" in caplog.text
 
