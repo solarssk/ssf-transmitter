@@ -247,6 +247,9 @@ async def _exchange_authorization_code_locked(code: str, *, authority: AdminWrit
     callback_url = settings.public_url("/apple-scim/callback")
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
+            # Waiting for the token lock can outlast the session that asked for this.
+            if authority:
+                await authority.check_before_dispatch()
             resp = await client.post(
                 APPLE_TOKEN_URL,
                 data={

@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from urllib.parse import urlparse
 
 import httpx
@@ -233,11 +234,14 @@ async def push_signed_set(stream: Stream, token: str, event_uri: str) -> bool:
     return True
 
 
-async def push_verification_set(stream: Stream, state: str | None = None) -> bool:
+async def push_verification_set(
+    stream: Stream, state: str | None = None, *, authorize_write: Callable[[], Awaitable[None]] | None = None
+) -> bool:
     """Push a verification SET to the stream's endpoint.
 
     ``state`` is forwarded to the receiver when provided (receiver-initiated
     verification per SSF §6.2). Omitted for transmitter-initiated verification.
+    ``authorize_write`` is awaited right before the request is sent and raises to stop it.
     """
     if not await asyncio.to_thread(_revalidate_endpoint, stream.endpoint_url):
         return False
@@ -257,6 +261,8 @@ async def push_verification_set(stream: Stream, state: str | None = None) -> boo
 
     try:
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+            if authorize_write is not None:
+                await authorize_write()
             response = await client.post(stream.endpoint_url, content=token, headers=headers)
     except (httpx.HTTPError, UnicodeError) as exc:
         logger.error(  # NOSONAR - no traceback: it can quote the Authorization header

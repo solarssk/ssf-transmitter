@@ -10,10 +10,12 @@ Versioning: [Semantic Versioning](https://semver.org/)
 ## [Unreleased]
 
 ### Added
+- Let console administrators list active sessions, end one or all others and review sign-ins through new [admin routes](docs/API.md#console-sessions-and-sign-in-history); there is no console screen for them yet. `/admin/session` also returns the session expiry. The sign-in history keeps the operator pseudonym, role, IP address and `User-Agent` in SQLite, while display names stay in memory. See [sessions and sign-in history](docs/Admin-OIDC.md#sessions-and-sign-in-history).
 - Recover blocked SETs or discard deliveries from the console with a queue snapshot, confirmation and redacted audit. Run Apple SCIM on demand with saved settings and see operation/cooldown status, startup preflight and public signing-key metadata.
 - Add a beta [setup guide](docs/Admin-OIDC.md#set-up-ssf) and console tabs for status, SSF streams, webhooks, deliveries, directory sync and OIDC. Administrators can test the receiver, monitor incoming requests, authorize Apple and verify login changes. Encrypted webhook and OIDC settings override deployment defaults. See the [recovery flags](docs/Admin-OIDC.md#change-or-recover-sign-in).
 - Add optional [OIDC console sign-in](docs/Admin-OIDC.md), administrator and viewer groups, local logout and session-bound Apple authorization. Leave disabled for the existing Apple flow. Omit query parameters from Uvicorn access logs.
 - Keep the latest 500 SCIM runs and 500 queued SET outcomes separately in SQLite. Store timestamps, counters and fixed categories without account details or payloads.
+- Record stream and delivery queue changes made with the management token in the redacted configuration audit, as `management-api`. See [audit entries](docs/API.md#audit-entries).
 
 ### Security
 - Stop receiver tokens reaching the logs when a SET push fails. Push failures now log the error type, with detail
@@ -23,6 +25,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
   console already does. `422` responses on every endpoint no longer include the request's `input` or `ctx`.
 - Reject console configuration writes if the administrator session was revoked while receiving the request body.
 - Encrypt Apple SCIM grants in SQLite. Startup migrates existing credentials automatically. Back up the database and preserve the current key source. See [key management](docs/Key-Management.md#apple-scim-credentials) before rollback.
+- Stop `PATCH /ssf/streams` sending the stored receiver token to a new URL. While a token is stored, a request that changes `delivery.endpoint_url` must include `delivery.endpoint_url_token` (`""` if the new receiver uses none), otherwise it returns `400`. Update API clients that change only the URL. If a token already reached a host you do not trust, rotate it.
 
 ### Changed
 - Apply one settings revision per Apple SCIM run and reschedule on interval changes. Expose the next timer deadline in authenticated status. Stop sync when settings are invalid or unavailable.

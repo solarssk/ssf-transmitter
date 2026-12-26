@@ -80,6 +80,28 @@ SSF Transmitter supports **one active stream per container**. A second registrat
 
 All stream management endpoints require `Authorization: Bearer <SSF_MANAGEMENT_TOKEN>`.
 
+### Audit entries
+
+A successful change made with the management token adds one redacted entry to the
+[configuration audit](Configuration.md#admin-settings-storage), in the same
+transaction as the change. The actor is `management-api`. Entries hold no values,
+tokens or URLs.
+
+| Request | Recorded as |
+|---|---|
+| `POST /ssf/streams` | `stream.register` |
+| `PATCH /ssf/streams` | `stream.edit` if the audience, destination, token or event list changes. `stream.pause`, `stream.resume` or `stream.disable` if the status changes. One entry can hold both. |
+| `DELETE /ssf/streams` | `stream.delete` |
+| `POST /ssf/delivery/retry-blocked` | `queue.retry_blocked` |
+| `DELETE /ssf/delivery/pending` | `queue.discard_pending` |
+| `DELETE /ssf/delivery/blocked` | `queue.discard_blocked` |
+
+The path-ID forms are recorded the same way. A rejected or failed request adds
+nothing, and neither does one that changes nothing.
+Verification and directory sync requests change no configuration and are not
+recorded. If the entry cannot be written, the change is not applied and the
+request returns 500.
+
 ### `POST /ssf/streams`
 
 Registers an SSF push stream. The receiver calls this to configure where SETs are delivered.
@@ -156,10 +178,12 @@ Use `GET /ssf/streams?stream_id=<id>` to read a specific stream. The legacy unqu
 Include `stream_id` in the PATCH body to identify the stream. Omitted settings retain their values. The existing path-ID and unqualified single-stream forms remain available. Review pending deliveries before changing the audience, endpoint URL or event filter, or disabling delivery: each cancels them. Replacing only the receiver token keeps them. See [stream status and queued events](#stream-status-and-queued-events).
 
 **Response** `200 OK` — updated stream.
-**Response** `400 Bad Request` — invalid `endpoint_url`, or the patch payload was otherwise rejected.
+**Response** `400 Bad Request` — invalid `endpoint_url`, a changed `endpoint_url` without a token, or the patch payload was otherwise rejected.
 **Response** `404 Not Found` — no stream configured.
 
 If the current stream is `paused` because its stored receiver token is undecryptable, setting `status: "enabled"` requires a replacement `delivery.endpoint_url_token` in the same PATCH. When you send a `delivery` block, include `delivery.endpoint_url` as well — the nested PATCH schema still requires it.
+
+A PATCH that changes `delivery.endpoint_url` must also send `delivery.endpoint_url_token` for the new URL, or `""` if that receiver uses none. Otherwise it returns `400` and changes nothing, so the stored token never goes to another URL. Repeating the current URL keeps the stored token. A stream with no stored token can change its URL without one.
 
 ---
 
@@ -350,12 +374,53 @@ from the machine OpenAPI schema. All paths are relative to the configured public
 | `GET /admin` | Show the role and available actions or redirect to sign-in |
 | `GET /admin/login` | Start a browser-bound OIDC code flow |
 | `GET /admin/oidc/callback` | Consume a pending sign-in and establish a new session |
-| `GET /admin/session` | Return the current role and CSRF value for a signed-in browser |
+| `GET /admin/session` | Return the role, CSRF value and `expires_at` (Unix seconds) of the current session |
 | `POST /admin/logout` | Revoke the local session and redirect to the root |
 | `POST /admin/apple-scim/authorize` | Start Apple authorization for an administrator and redirect the browser |
 
 Both POSTs require the current session's `X-CSRF-Token` header or a URL-encoded
 form with only the `csrf` field. A browser cookie cannot authorize machine requests.
+
+### Console sessions and sign-in history
+
+These routes require an administrator session. `POST` and `DELETE` also require
+its CSRF value. See [what they show and record](Admin-OIDC.md#sessions-and-sign-in-history).
+
+| Method and path | Limit per minute | Response |
+|---|---|---|
+| `GET /admin/sessions` | 30 | `sessions` (yours first, then newest sign-in), `slots` and `admin_reserve` |
+| `DELETE /admin/sessions/{handle}` | 10, all handles together | `204`. `404` if there is no such session, `409` for your own |
+| `POST /admin/sessions/end-others` | 5 | `{"ended": N}` |
+| `GET /admin/sign-ins` | 30 | `entries`, newest first |
+
+`401` means there is no session, `403` a viewer or a missing or wrong CSRF value,
+and `503` that the database could not be read or written. These responses never
+contain cookie values, CSRF values or tokens.
+
+```json
+{
+  "sessions": [
+    {
+      "handle": "4mJv...tKxQ",
+      "current": true,
+      "actor": "9b1c...e07a",
+      "name": "Jane Doe",
+      "role": "admin",
+      "signed_in_at": 1798236000,
+      "last_seen_at": 1798236120,
+      "expires_at": 1798237800,
+      "address": "192.0.2.10",
+      "user_agent": "Mozilla/5.0 (...)"
+    }
+  ],
+  "slots": 256,
+  "admin_reserve": 16
+}
+```
+
+A history entry has `occurred_at`, `result`, `actor`, `you` (true for your own),
+`role`, `address` and `user_agent`. `actor` is the 64-character pseudonym used
+in the configuration audit. Unknown values are `null`.
 
 ## Apple SCIM
 

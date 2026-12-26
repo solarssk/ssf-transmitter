@@ -23,6 +23,9 @@ from app.config import _parse_apple_scim_update_mode, settings
 from app.scim.coordination import scim_operation, sync_schedule
 
 _HISTORY_LIMIT = 500
+# The management token is shared, so there is no identity to pseudonymise. This label
+# is stored as is and cannot collide with the hex digest of a console operator.
+MANAGEMENT_ACTOR = "management-api"
 
 
 class ScimOptions(BaseModel):
@@ -168,12 +171,26 @@ def preview(current: Snapshot, changes: dict[str, object]) -> Snapshot:
         raise ValueError("Invalid SCIM settings") from None
 
 
-async def audit_change(db: aiosqlite.Connection, actor: str, fields: list[str], now: int) -> int:
+def actor_digest(actor: str) -> str:
+    """The pseudonym of a console operator, the same in the audit log and the session views."""
     key = settings.pii_pepper or settings.ssf_management_token
-    digest = hmac.new(key.encode(), b"settings-audit\0" + actor.encode(), hashlib.sha256).hexdigest()
+    return hmac.new(key.encode(), b"settings-audit\0" + actor.encode(), hashlib.sha256).hexdigest()
+
+
+async def audit_change(db: aiosqlite.Connection, actor: str, fields: list[str], now: int) -> int:
+    """Record a console operator's change under a pseudonym, in the caller's transaction."""
+    return await _append_audit(db, actor_digest(actor), fields, now)
+
+
+async def audit_management_change(db: aiosqlite.Connection, fields: list[str], now: int) -> int:
+    """Record a change made with the management token, in the caller's transaction."""
+    return await _append_audit(db, MANAGEMENT_ACTOR, fields, now)
+
+
+async def _append_audit(db: aiosqlite.Connection, actor: str, fields: list[str], now: int) -> int:
     rows = await db.execute_fetchall(
         "INSERT INTO settings_audit (changed_at, actor, fields) VALUES (?, ?, ?) RETURNING revision",
-        (now, digest, json.dumps(fields)),
+        (now, actor, json.dumps(fields)),
     )
     (row,) = rows
     revision = row[0]

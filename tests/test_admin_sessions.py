@@ -6,6 +6,7 @@ from http.cookies import SimpleCookie
 from types import SimpleNamespace
 
 import pytest
+from starlette.requests import Request
 from starlette.responses import Response
 
 from app import admin_sessions as auth
@@ -23,7 +24,8 @@ def store():
 @pytest.fixture
 def clock(monkeypatch):
     state = SimpleNamespace(now=100.0)
-    monkeypatch.setattr(auth, "time", SimpleNamespace(monotonic=lambda: state.now))
+    fake = SimpleNamespace(monotonic=lambda: state.now, time=lambda: 1_000_000 + state.now)
+    monkeypatch.setattr(auth, "time", fake)
     return state
 
 
@@ -253,3 +255,63 @@ def test_commit_authority_denies_viewer_or_expired_trial(store, groups, deadline
     with pytest.raises(HTTPException) as exc:
         authority.check()
     assert exc.value.status_code == 403
+
+
+def test_session_handle_identifies_a_session_without_granting_it(store):
+    current, session = establish(store, [ADMIN])
+    assert session.handle not in {current, session.csrf, session.apple_binding}
+    assert store.lookup(session.handle) is None
+    assert store.active() == [session]
+    assert session.handle not in repr(session)
+
+
+def test_times_follow_activity_and_expiry_removes_the_session_from_the_list(store, clock):
+    current, session = establish(store, [ADMIN])
+    assert session.signed_in_at == session.activity.last_seen_at == 1_000_100
+    assert session.expires_at == session.signed_in_at + auth._SESSION_TTL
+    clock.now += 60
+    assert store.lookup(current) is session
+    assert session.activity.last_seen_at == 1_000_100
+    assert store.use(current) is session
+    assert session.activity.last_seen_at == 1_000_160
+    assert session.expires_at == 1_000_100 + auth._SESSION_TTL
+    clock.now += auth._SESSION_TTL
+    assert store.active() == []
+    assert store.use(current) is None
+
+
+def test_ending_drops_only_the_named_sessions(store):
+    first, one = establish(store, [ADMIN], subject="first")
+    second, two = establish(store, [VIEWER], subject="second")
+    store.end([two])
+    assert store.lookup(second) is None
+    assert store.lookup(first) is one
+    assert store.active() == [one]
+
+
+def client_request(host, agent=None):
+    headers = [] if agent is None else [(b"user-agent", agent)]
+    return Request({"type": "http", "headers": headers, "client": None if host is None else (host, 1)})
+
+
+@pytest.mark.parametrize(
+    ("host", "address"),
+    [
+        ("203.0.113.7", "203.0.113.7"),
+        ("2001:DB8::1", "2001:db8::1"),
+        ("fe80::1%eth0", "fe80::1"),
+        ("testclient", ""),
+        ("<script>", ""),
+        (None, ""),
+    ],
+)
+def test_client_address_is_an_ip_or_nothing(host, address):
+    assert auth.ClientInfo.of(client_request(host)).address == address
+
+
+def test_client_description_is_bounded_printable_text():
+    agent = b"Browser\t\x1b[31m " + b"x" * 1000
+    described = auth.ClientInfo.of(client_request("203.0.113.7", agent)).user_agent
+    assert described.startswith("Browser[31m x")
+    assert len(described) == auth._MAX_USER_AGENT == 256
+    assert auth.ClientInfo.of(client_request("203.0.113.7")).user_agent == ""

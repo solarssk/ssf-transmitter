@@ -221,13 +221,14 @@ def _candidate(current: database.Stream | None, body: ReceiverCommand) -> databa
     )
 
 
-async def _verify_receiver(state: Integrations, candidate: database.Stream) -> None:
+async def _verify_receiver(state: Integrations, candidate: database.Stream, authority: AdminWrite) -> None:
     await asyncio.to_thread(
         validate_receiver_endpoint_url,
         candidate.endpoint_url,
         allowed_hosts=state.cfg.ssf_allowed_receiver_hosts or None,
     )
-    if not await streams.push_verification_set(candidate):
+    # The sender resolves the endpoint again, so it checks the session after that, right before sending.
+    if not await streams.push_verification_set(candidate, authorize_write=authority.check_before_dispatch):
         raise HTTPException(502, "Verification failed")
 
 
@@ -253,7 +254,7 @@ async def _update_receiver(
     state: Integrations, stream: database.Stream, body: ReceiverCommand, edit: database.ConsoleEdit
 ) -> None:
     candidate = _candidate(stream, body)
-    await _verify_receiver(state, candidate)
+    await _verify_receiver(state, candidate, edit.authority)
     patch: dict[str, Any] = {
         "aud": candidate.aud,
         "events_requested": candidate.events_requested,
@@ -272,7 +273,7 @@ async def _apply_receiver(state: Integrations, authority: AdminWrite, body: Rece
         if action != "register":
             raise database.StreamChangedError
         candidate = _candidate(None, body)
-        await _verify_receiver(state, candidate)
+        await _verify_receiver(state, candidate, authority)
         await database.save_stream(candidate, require_empty=True, edit=edit)
         return
     if action == "register":
@@ -281,7 +282,7 @@ async def _apply_receiver(state: Integrations, authority: AdminWrite, body: Rece
         await _update_receiver(state, stream, body, edit)
         return
     if action in {"verify", "resume"}:
-        await _verify_receiver(state, stream)
+        await _verify_receiver(state, stream, authority)
         if action == "verify":
             authority.check()
             return

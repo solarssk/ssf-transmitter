@@ -134,7 +134,7 @@ async def create_stream_endpoint(request: Request, body: StreamCreateRequest) ->
 
     try:
         # Another registration can finish while this verification is in flight.
-        await save_stream(stream, require_empty=True)
+        await save_stream(stream, require_empty=True, from_management_api=True)
     except StreamChangedError as exc:
         raise HTTPException(status_code=409, detail="A stream already exists") from exc
     return _stream_response(stream)
@@ -184,7 +184,7 @@ async def _patch_stream_body(body: StreamPatchRequest, expected_id: str | None) 
         patch["delivery"] = delivery_patch
 
     try:
-        stream = await update_stream(patch, expected_id=expected_id)
+        stream = await update_stream(patch, expected_id=expected_id, from_management_api=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not stream:
@@ -223,8 +223,8 @@ async def delete_stream_endpoint(request: Request) -> Response:
     """Delete the current SSF stream."""
     stream_id = _selector(request)
     if stream_id is None:
-        await delete_stream()
-    elif not await delete_stream_by_id(stream_id):
+        await delete_stream(from_management_api=True)
+    elif not await delete_stream_by_id(stream_id, from_management_api=True):
         raise HTTPException(status_code=404, detail=_STREAM_NOT_FOUND)
     return Response(status_code=204)
 
@@ -237,7 +237,7 @@ async def delete_stream_endpoint(request: Request) -> Response:
 async def delete_stream_by_id_endpoint(stream_id: str, request: Request) -> Response:
     """Delete a stream by ID."""
     _selector(request, stream_id)
-    deleted = await delete_stream_by_id(stream_id)
+    deleted = await delete_stream_by_id(stream_id, from_management_api=True)
     if not deleted:
         raise HTTPException(status_code=404, detail=_STREAM_NOT_FOUND)
     return Response(status_code=204)
@@ -280,21 +280,21 @@ async def delivery_status() -> dict[str, int | None]:
 @limiter.limit("10/minute")
 async def retry_blocked_deliveries(request: Request) -> dict[str, int]:
     """Retry blocked deliveries after correcting their encryption-key issue."""
-    return {"requeued": await requeue_blocked_outbox()}
+    return {"requeued": await requeue_blocked_outbox(from_management_api=True)}
 
 
 @router.delete("/delivery/pending")
 @limiter.limit("10/minute")
 async def discard_pending_deliveries(request: Request) -> dict[str, int]:
     """Permanently discard all pending SET deliveries."""
-    return {"discarded": await delete_pending_outbox()}
+    return {"discarded": await delete_pending_outbox(from_management_api=True)}
 
 
 @router.delete("/delivery/blocked")
 @limiter.limit("10/minute")
 async def discard_blocked_deliveries(request: Request) -> dict[str, int]:
     """Permanently discard blocked deliveries that cannot be recovered."""
-    return {"discarded": await delete_blocked_outbox()}
+    return {"discarded": await delete_blocked_outbox(from_management_api=True)}
 
 
 @router.get(
