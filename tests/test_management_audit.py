@@ -7,9 +7,11 @@ from dataclasses import replace
 
 import pytest
 from cryptography.fernet import Fernet
+from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 
 from app import database, runtime_settings
+from app.auth import require_management_auth
 from app.events.mapper import CREDENTIAL_CHANGE
 from app.main import app
 
@@ -272,17 +274,26 @@ def test_every_management_write_route_is_classified():
         ("delete", "/ssf/delivery/pending"),
         ("delete", "/ssf/delivery/blocked"),
     }
-    # Sending a test SET or running a directory sync changes no configuration.
+    # Sending a test SET, running a directory sync or refusing a subject operation changes no configuration.
     exempt = {
         ("post", "/ssf/verification"),
         ("post", "/ssf/streams/{stream_id}/verify"),
         ("post", "/apple-scim/sync"),
+        ("post", "/ssf/streams/subjects:add"),
+        ("post", "/ssf/streams/subjects:remove"),
     }
+
+    def requires_management_auth(dependant):
+        return any(
+            child.call is require_management_auth or requires_management_auth(child) for child in dependant.dependencies
+        )
+
+    # The registered routes, not the OpenAPI schema: the schema leaves out include_in_schema=False routes.
     writes = {
-        (method, path)
-        for path, operations in app.openapi()["paths"].items()
-        for method, operation in operations.items()
-        if method != "get" and {"ManagementBearer": []} in operation.get("security", [])
+        (method.lower(), route.path)
+        for route in iter_route_contexts(app.routes)
+        if isinstance(route.original_route, APIRoute) and requires_management_auth(route.dependant)
+        for method in route.methods - {"GET"}
     }
 
     assert writes == recorded | exempt
