@@ -161,22 +161,17 @@ async def test_enabled_can_be_announced_again_but_a_stop_is_not_repeated(stream)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("delivery", "announced_tokens"),
-    [
-        ({"endpoint_url": OTHER_ENDPOINT}, []),
-        ({"endpoint_url": OTHER_ENDPOINT, "endpoint_url_token": "new-token"}, ["new-token"]),
-    ],
-)
-async def test_a_stored_token_is_not_announced_to_another_url(stream, caplog, delivery, announced_tokens):
+async def test_a_stored_token_never_reaches_another_url_through_two_patches(stream):
     await database.update_stream({"status": "paused"})
     notify = AsyncMock()
 
-    updated = await database.update_stream({"status": "enabled", "delivery": delivery}, notify=notify)
+    with pytest.raises(ValueError, match=r"requires delivery\.endpoint_url_token"):
+        await database.update_stream({"delivery": {"endpoint_url": OTHER_ENDPOINT}}, notify=notify)
+    await database.update_stream({"status": "enabled"}, notify=notify)
 
-    assert (updated.status, updated.endpoint_url) == ("enabled", OTHER_ENDPOINT)
-    assert [call.args[0].endpoint_token for call in notify.await_args_list] == announced_tokens
-    assert ("without a new receiver token" in caplog.text) is (not announced_tokens)
+    notice = notify.await_args.args[0]
+    assert (notice.endpoint_url, notice.endpoint_token) == (ENDPOINT, TOKEN)
+    assert notify.await_count == 1
 
 
 @pytest.mark.anyio

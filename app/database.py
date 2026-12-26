@@ -177,6 +177,15 @@ def _stored_token_is_undecryptable(stored_token: str, runtime_token: str) -> boo
     return bool(stored_token) and not runtime_token
 
 
+def _stored_token_would_move(stored_token: str, current_url: str, new_url: str, replacement: str | None) -> bool:
+    """Return True when a patch would take the stored receiver token to a different URL.
+
+    Check the stored value, not the runtime one: an undecryptable token reads as empty
+    but works again once its key is restored.
+    """
+    return bool(stored_token) and new_url != current_url and replacement is None
+
+
 def _create_file_exclusive(path: str, mode: int) -> None:
     """Create *path* with *mode* if it doesn't exist; raises FileExistsError otherwise.
 
@@ -515,6 +524,12 @@ def _apply_patch(row: aiosqlite.Row, payload: dict[str, Any]) -> tuple[Stream, S
     if not isinstance(events_requested, list):
         raise ValueError("events_requested must be a list when provided")
 
+    if _stored_token_would_move(row["endpoint_token"], stream.endpoint_url, endpoint_url, endpoint_token):
+        raise ValueError(
+            "Changing delivery.endpoint_url requires delivery.endpoint_url_token "
+            "(an empty string if the receiver uses none)"
+        )
+
     if (
         status == "enabled"
         and _stored_token_is_undecryptable(row["endpoint_token"], stream.endpoint_token)
@@ -563,24 +578,6 @@ async def _stop_notice(payload: dict[str, Any], expected_id: str | None, edit: C
         )
         return None
     return replace(stream, endpoint_token=token, status=updated.status)
-
-
-def _enable_notice(stream: Stream, updated: Stream, payload: dict[str, Any]) -> Stream | None:
-    """Return what to tell the receiver once a patch that asks for ``enabled`` is saved.
-
-    The stream may already be enabled: asking again corrects a receiver left behind.
-    A token kept from before is never announced to another endpoint URL.
-    """
-    if payload.get("status") != "enabled":
-        return None
-    moved = updated.endpoint_url != stream.endpoint_url
-    if moved and updated.endpoint_token and _replacement_endpoint_token(payload) is None:
-        logger.warning(
-            "Stream status not sent: the endpoint URL changed without a new receiver token stream_id=%s",
-            sanitize_for_log(updated.stream_id),
-        )
-        return None
-    return updated
 
 
 @asynccontextmanager
@@ -655,8 +652,9 @@ async def update_stream(
             )
             await _commit_stream(db, edit)
 
-        if notify and (announcement := _enable_notice(stream, updated, payload)):
-            await notify(announcement)
+        # Also when already enabled: asking again corrects a receiver left behind.
+        if notify and payload.get("status") == "enabled":
+            await notify(updated)
 
     logger.info(
         "Updated SSF stream stream_id=%s aud=%s status=%s",

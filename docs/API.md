@@ -156,10 +156,12 @@ Use `GET /ssf/streams?stream_id=<id>` to read a specific stream. The legacy unqu
 Include `stream_id` in the PATCH body to identify the stream. Omitted settings retain their values. The existing path-ID and unqualified single-stream forms remain available. Review pending deliveries before changing the audience, endpoint URL or event filter, or disabling delivery: each cancels them. Replacing only the receiver token keeps them. See [stream status and queued events](#stream-status-and-queued-events).
 
 **Response** `200 OK` — updated stream.
-**Response** `400 Bad Request` — invalid `endpoint_url`, or the patch payload was otherwise rejected.
+**Response** `400 Bad Request` — invalid `endpoint_url`, a changed `endpoint_url` without a token, or the patch payload was otherwise rejected.
 **Response** `404 Not Found` — no stream configured.
 
 If the current stream is `paused` because its stored receiver token is undecryptable, setting `status: "enabled"` requires a replacement `delivery.endpoint_url_token` in the same PATCH. When you send a `delivery` block, include `delivery.endpoint_url` as well — the nested PATCH schema still requires it.
+
+A PATCH that changes `delivery.endpoint_url` must also send `delivery.endpoint_url_token` for the new URL, or `""` if that receiver uses none. Otherwise it returns `400` and changes nothing, so the stored token never goes to another URL. Repeating the current URL keeps the stored token. A stream with no stored token can change its URL without one.
 
 ---
 
@@ -237,7 +239,7 @@ The receiver gets one attempt of at most 10 seconds, so the request can take tha
 
 A `PATCH` with `status: enabled` sends the SET even if the stream is already enabled. Use it to correct the receiver after that warning, after the service stopped in the middle of a change, or when the log says a stop was announced but not saved.
 
-Nothing is sent for a `PATCH` without `status`, when a stream stays `paused` or `disabled`, when it is deleted, or when startup pauses it because its stored token cannot be decrypted. Stopping such a stream sends the SET only if the same `PATCH` supplies a new token and keeps the endpoint URL and audience; enabling it with a new token does. Enabling with a changed URL and no new token sends nothing and logs a warning, so the SET does not carry the stored token to another endpoint. Apple Business Manager's handling of this event has not been tested.
+Nothing is sent for a `PATCH` without `status`, when a stream stays `paused` or `disabled`, when it is deleted, or when startup pauses it because its stored token cannot be decrypted. Stopping such a stream sends the SET only if the same `PATCH` supplies a new token and keeps the endpoint URL and audience; enabling it with a new token does. A `PATCH` that changes the URL without a token is [rejected](#patch-ssfstreams), so the SET never takes the stored token to another URL. Apple Business Manager's handling of this event has not been tested.
 
 ### `GET /ssf/delivery/status`
 

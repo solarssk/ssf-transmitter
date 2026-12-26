@@ -92,7 +92,7 @@ These are product/security requirements, not style preferences.
 
 1. **Receiver tokens** are Fernet-encrypted in SQLite (`app/crypto.py`). Never log them or return them in API responses.
 2. **Queued signed SETs** contain personal data and must use strict Fernet encryption (`app/crypto.py`); never persist their email or JWT in plaintext or expose them through status APIs.
-3. **Sparse PATCH** on streams must preserve `endpoint_token` when `delivery.endpoint_url_token` is omitted (`app/database.py::_replacement_endpoint_token`).
+3. **Sparse PATCH** on streams must preserve `endpoint_token` when `delivery.endpoint_url_token` is omitted and the URL is unchanged (`app/database.py::_replacement_endpoint_token`). A URL change without a token is rejected while one is stored (`app/database.py::_stored_token_would_move`).
 4. **Cannot enable** a stream (`status: enabled`) when the stored receiver token is undecryptable without supplying a replacement token.
 5. **SSRF protection**: `app/security/url_validation.py` validates receiver URLs at create/patch; `app/events/pusher.py` re-validates DNS before every push.
 6. **Constant-time** secret comparison (`hmac.compare_digest`) for management and webhook tokens.
