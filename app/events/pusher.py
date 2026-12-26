@@ -69,6 +69,19 @@ def _safe_host(url: str) -> str:
         return "unknown-host"
 
 
+def _transport_error(exc: Exception) -> str:
+    """Describe a failed request without exception text that can quote the Authorization header.
+
+    h11 puts the whole header value into ``LocalProtocolError``, and received bytes (which a receiver
+    can echo) into ``RemoteProtocolError``; encoding errors quote characters. Network and timeout
+    messages come from the OS/TLS layer, so only those are kept.
+    """
+    name = type(exc).__name__
+    if isinstance(exc, (httpx.NetworkError, httpx.TimeoutException)):
+        return f"{name}: {sanitize_for_log(exc)}"
+    return name
+
+
 def _revalidate_endpoint(url: str) -> bool:
     """Re-resolve endpoint hostname and verify it is still safe to push to.
 
@@ -176,12 +189,13 @@ async def push_signed_set(stream: Stream, token: str, event_uri: str) -> bool:
     try:
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             response = await client.post(stream.endpoint_url, content=token, headers=headers)
-    except httpx.HTTPError:
-        logger.exception(
-            "Failed to push SET event_uri=%s aud=%s endpoint_host=%s",
+    except (httpx.HTTPError, UnicodeError) as exc:
+        logger.error(  # NOSONAR - no traceback: it can quote the Authorization header
+            "Failed to push SET event_uri=%s aud=%s endpoint_host=%s error=%s",
             event_uri,
             sanitize_for_log(stream.aud),
             _safe_host(stream.endpoint_url),
+            _transport_error(exc),
         )
         return False
 
@@ -275,11 +289,12 @@ async def push_verification_set(
             if authorize_write is not None:
                 await authorize_write()
             response = await client.post(stream.endpoint_url, content=token, headers=headers)
-    except httpx.HTTPError:
-        logger.exception(
-            "Failed to push verification SET aud=%s endpoint_host=%s",
+    except (httpx.HTTPError, UnicodeError) as exc:
+        logger.error(  # NOSONAR - no traceback: it can quote the Authorization header
+            "Failed to push verification SET aud=%s endpoint_host=%s error=%s",
             sanitize_for_log(stream.aud),
             _safe_host(stream.endpoint_url),
+            _transport_error(exc),
         )
         return False
 
