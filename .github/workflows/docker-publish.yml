@@ -18,6 +18,8 @@ name: Publish Container
 # a release (see its own comments for why); `push: tags:` stays wired too,
 # as the trigger for scripts/release-tag.sh's emergency signed-tag path,
 # which pushes with real user credentials rather than GITHUB_TOKEN.
+# sync-main-to-beta.yml dispatches it on `beta` for the same reason: its
+# push to that branch uses GITHUB_TOKEN.
 
 on:
   push:

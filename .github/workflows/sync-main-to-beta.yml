@@ -1,7 +1,7 @@
 name: Sync main → beta
 
 # After every push to main (releases, hotfixes), merge main back into beta
-# so the next release branch never has conflicts.
+# so the next release branch never has conflicts, then publish the :beta image.
 on:
   push:
     branches: [main]
@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      publish: ${{ steps.merge.outputs.publish }}
 
     steps:
       - name: Check out repository
@@ -48,11 +50,38 @@ jobs:
           fi
 
       - name: Merge main into beta
+        id: merge
         if: steps.beta.outputs.exists == 'true'
         run: |
           git checkout beta
+          before="$(git rev-parse HEAD)"
           git merge origin/main --no-edit -m "chore: sync main into beta after release"
           git -c http.https://github.com/.extraheader="Authorization: Basic $(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)" \
             push origin beta
+          # Publish only when beta moved, so a queued run that finds nothing
+          # left to merge does not build the same commit twice. A re-run always
+          # publishes: it is how a failed publish dispatch gets retried.
+          if [ "$(git rev-parse HEAD)" != "$before" ] || [ "${GITHUB_RUN_ATTEMPT}" -gt 1 ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # A push made with GITHUB_TOKEN does not start other workflows (GitHub's loop
+  # prevention), so docker-publish.yml's `push: branches: [beta]` never fires for
+  # the merge above; dispatch it explicitly. A separate job keeps `actions: write`
+  # away from the job that holds `contents: write`.
+  publish-beta:
+    name: Publish the beta image
+    needs: sync
+    if: needs.sync.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+
+    steps:
+      - name: Trigger container publish for beta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run docker-publish.yml --ref beta

@@ -43,6 +43,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
 - Stop delivery and SCIM workers on exceptional shutdown. Document management bearer authentication in the optional OpenAPI schema.
 - Validate stream identifiers during writes and require an empty HTTP 202 receipt for verification and delivery.
 - Read all Authentik user pages before Apple SCIM writes. Abort incomplete reads and include accounts missing a primary key or email in the sync outcome.
+- Publish the `:beta` image after `main` is merged into `beta`. The merge push did not start the publish workflow, so the image stayed on an older build.
 
 ---
 
