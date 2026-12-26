@@ -155,8 +155,9 @@ async def authentik_webhook(request: Request) -> dict:
 
     An ``accepted`` response reports how many SETs were encrypted and committed
     to SQLite; the count can be zero when all events are filtered. Receiver
-    delivery happens asynchronously. Non-fatal conditions (no stream,
-    unmapped event) return ``{"status": "ignored", "reason": "..."}``.
+    delivery happens asynchronously, and waits for resume while the stream is
+    paused. Non-fatal conditions (no stream or a disabled one, unmapped event)
+    return ``{"status": "ignored", "reason": "..."}``.
     """
     raw_body = await _read_body_within_limit(request)
     _authenticate_webhook(request, raw_body)
@@ -182,8 +183,8 @@ async def authentik_webhook(request: Request) -> dict:
         return {"status": "ignored", "reason": "missing_email"}
 
     streams = await list_streams()
-    enabled_streams = [stream for stream in streams if stream.status == "enabled"]
-    if not enabled_streams:
+    accepting_streams = [stream for stream in streams if stream.accepts_events]
+    if not accepting_streams:
         logger.warning(
             "No SSF stream configured for event delivery action=%s email=%s",
             action,
@@ -192,9 +193,12 @@ async def authentik_webhook(request: Request) -> dict:
         return {"status": "ignored", "reason": "no_enabled_stream"}
 
     try:
-        queued = await enqueue_events(enabled_streams, events, email)
+        queued = await enqueue_events(accepting_streams, events, email)
     except OutboxFullError as exc:
-        logger.error("Rejected Authentik webhook because the SSF delivery queue is full")
+        logger.error(
+            "Rejected Authentik webhook because the SSF delivery queue is full stream_status=%s",
+            accepting_streams[0].status,
+        )
         raise HTTPException(
             status_code=503,
             detail="Delivery queue is full; retry the webhook later",

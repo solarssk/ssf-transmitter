@@ -20,6 +20,7 @@ from app.database import (
     get_due_outbox,
     get_due_outbox_item,
     get_stream_by_id,
+    queue_target,
     retry_outbox_item,
     stream_operation_lock,
 )
@@ -31,7 +32,6 @@ logger = logging.getLogger(__name__)
 
 _RETRY_BASE_SECONDS = 5
 _RETRY_MAX_SECONDS = 60 * 60
-_PAUSED_RECHECK_SECONDS = 30
 _DELIVERY_DEADLINE_SECONDS = 30
 
 
@@ -39,7 +39,7 @@ async def enqueue_events(streams: list[Stream], events: list[MappedEvent], email
     """Sign matching events and durably enqueue them as one database operation."""
     deliveries: list[tuple[Stream, dict[str, Any]]] = []
     for stream in streams:
-        if stream.status != "enabled":
+        if not stream.accepts_events:
             continue
         for event in events:
             if event.uri not in stream.events_delivered:
@@ -57,6 +57,7 @@ async def enqueue_events(streams: list[Stream], events: list[MappedEvent], email
                     {
                         "aud": stream.aud,
                         "endpoint_url": stream.endpoint_url,
+                        # Not used for delivery, but images up to 0.6.1 reject a record without it after a rollback.
                         "endpoint_token": stream.endpoint_token,
                         "events_requested": stream.events_requested,
                         "event_uri": event.uri,
@@ -68,13 +69,11 @@ async def enqueue_events(streams: list[Stream], events: list[MappedEvent], email
 
 
 def _payload_matches_stream(payload: dict[str, Any], stream: Stream) -> bool:
-    """Ensure queued data is still addressed to the stream's current configuration."""
-    return (
-        payload.get("aud") == stream.aud
-        and payload.get("endpoint_url") == stream.endpoint_url
-        and payload.get("endpoint_token") == stream.endpoint_token
-        and payload.get("events_requested") == stream.events_requested
-    )
+    """Ensure queued data is still addressed to the stream's current receiver and filter.
+
+    The queued receiver token is not compared: delivery uses the stream's current one.
+    """
+    return queue_target(payload["aud"], payload["endpoint_url"], payload["events_requested"]) == stream.queue_target
 
 
 def _valid_payload(payload: dict[str, Any]) -> bool:
@@ -115,7 +114,7 @@ async def _unmatched_delivery(item: OutboxItem) -> Delivery:
 
 
 async def _deliver_item(item: OutboxItem) -> Delivery | None:
-    """Validate and deliver one queued SET or record why it cannot be sent."""
+    """Validate and deliver one queued SET or record why it cannot be sent. None means held."""
     try:
         payload = decrypt_outbox_payload(item)
     except EncryptedDataError:
@@ -132,12 +131,7 @@ async def _deliver_item(item: OutboxItem) -> Delivery | None:
     if stream is None or not _payload_matches_stream(payload, stream):
         return await _unmatched_delivery(item)
     if stream.status != "enabled":
-        await retry_outbox_item(
-            item.id,
-            item.attempts,
-            int(time.time()) + _PAUSED_RECHECK_SECONDS,
-            "stream_paused",
-        )
+        # Held. Its schedule stays untouched, so resume sends the oldest first.
         return None
 
     try:
@@ -185,8 +179,11 @@ async def deliver_pending(*, stop: asyncio.Event | None = None) -> int:
                 continue
             outcome = await _deliver_item(current)
             attempted += 1
-        if outcome is not None:
-            await record_delivery(outcome)
+        if outcome is None:
+            # End the batch: a resume in the middle of it must not let later items overtake
+            # the held one (SSF 1.0 §8.1.2.1 requires generation order).
+            break
+        await record_delivery(outcome)
     return attempted
 
 

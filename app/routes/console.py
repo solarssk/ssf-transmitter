@@ -231,12 +231,19 @@ async def _verify_receiver(state: Integrations, candidate: database.Stream) -> N
         raise HTTPException(502, "Verification failed")
 
 
+def _discards_pending(stream: database.Stream | None, body: ReceiverCommand) -> bool:
+    """Registering, deleting or retargeting discards the queue; a token-only edit keeps it."""
+    if body.action == "edit" and stream is not None:
+        return _candidate(stream, body).queue_target != stream.queue_target
+    return body.action in {"register", "delete"}
+
+
 async def _receiver_edit(authority: AdminWrite, body: ReceiverCommand) -> database.ConsoleEdit:
     stream, pending, revision = await _current()
     if revision != body.revision:
         raise database.StreamChangedError
     action = body.action
-    destructive = action in {"register", "edit", "delete"}
+    destructive = _discards_pending(stream, body)
     if destructive and (pending != body.pending or ((pending or action == "delete") and not body.confirm)):
         raise database.StreamChangedError
     return database.ConsoleEdit(stream, pending if destructive else None, authority, action)
