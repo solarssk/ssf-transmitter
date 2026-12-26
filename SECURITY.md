@@ -145,6 +145,7 @@ entries to the history, so they are limited separately from successful ones.
 
 **Mitigation:**
 - Tokens are never returned in any API response.
+- A stored token is not carried over to a new URL. While one is stored, `PATCH /ssf/streams` rejects a changed `delivery.endpoint_url` without a replacement token (`""` clears it). The console requires a new token.
 - Tokens are never logged.
 - SQLite file is created with `chmod 0600`.
 - The container runs as a non-root user (`appuser`, UID 10001).
