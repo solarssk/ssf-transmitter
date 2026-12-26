@@ -97,9 +97,7 @@ tokens or URLs.
 | `DELETE /ssf/delivery/blocked` | `queue.discard_blocked` |
 
 The path-ID forms are recorded the same way. A rejected or failed request adds
-nothing, and neither does one that changes no setting and drops no queued
-delivery. A `PATCH` that only drops queued deliveries is recorded as
-`queue.discard_pending`.
+nothing, and neither does one that changes nothing.
 Verification and directory sync requests change no configuration and are not
 recorded. If the entry cannot be written, the change is not applied and the
 request returns 500.
