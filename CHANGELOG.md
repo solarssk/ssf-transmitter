@@ -15,6 +15,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
 - Add a beta [setup guide](docs/Admin-OIDC.md#set-up-ssf) and console tabs for status, SSF streams, webhooks, deliveries, directory sync and OIDC. Administrators can test the receiver, monitor incoming requests, authorize Apple and verify login changes. Encrypted webhook and OIDC settings override deployment defaults. See the [recovery flags](docs/Admin-OIDC.md#change-or-recover-sign-in).
 - Add optional [OIDC console sign-in](docs/Admin-OIDC.md), administrator and viewer groups, local logout and session-bound Apple authorization. Leave disabled for the existing Apple flow. Omit query parameters from Uvicorn access logs.
 - Keep the latest 500 SCIM runs and 500 queued SET outcomes separately in SQLite. Store timestamps, counters and fixed categories without account details or payloads.
+- Record stream and delivery queue changes made with the management token in the redacted configuration audit, as `management-api`. See [audit entries](docs/API.md#audit-entries).
 
 ### Security
 - Reject console configuration writes if the administrator session was revoked while receiving the request body.

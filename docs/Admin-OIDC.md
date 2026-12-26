@@ -125,7 +125,8 @@ Review the counts and confirm the action; changes to queue membership or a
 blocked delivery being retried and blocked again, or changes to receiver configuration,
 invalidate the confirmation. Retried deliveries that no longer match their original
 receiver remain blocked instead of being cancelled; the count requeued is not a
-count delivered. Recovery actions are recorded in the settings audit history.
+count delivered. Recovery actions are recorded in the settings audit history,
+including those made through the management API.
 The [management API](API.md#get-ssfdeliverystatus) remains available for automation.
 
 ### Manage webhook intake

@@ -176,7 +176,7 @@ async def test_a_stored_token_never_reaches_another_url_through_two_patches(stre
 
 @pytest.mark.anyio
 async def test_a_stop_that_is_announced_but_not_saved_is_logged(stream, monkeypatch, caplog):
-    async def fail(db, edit):
+    async def fail(*args):
         raise RuntimeError("synthetic commit failure")
 
     monkeypatch.setattr(database, "_commit_stream", fail)

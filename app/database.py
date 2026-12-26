@@ -417,14 +417,50 @@ class ConsoleEdit:
         await audit_change(db, self.authority.actor.subject, ["stream." + self.action], int(time.time()))
 
 
-async def _commit_stream(db: aiosqlite.Connection, edit: ConsoleEdit | None) -> None:
+async def _audit_management(db: aiosqlite.Connection, fields: list[str]) -> None:
+    """Record a management API change inside the caller's transaction."""
+    from app.runtime_settings import audit_management_change
+
+    await audit_management_change(db, fields, int(time.time()))
+
+
+# The console's receiver action names. Only the management API can also disable a stream.
+_STATUS_AUDIT_KEYS = {"enabled": "stream.resume", "paused": "stream.pause", "disabled": "stream.disable"}
+
+
+def _patch_audit_fields(before: Stream, after: Stream, *, stored_token: str, replacement: str | None) -> list[str]:
+    """Name what a PATCH changed. It drops queued deliveries only along with such a change."""
+    # An undecryptable token reads as empty, so replacing it is a change even with an empty value.
+    token_changed = after.endpoint_token != before.endpoint_token or (
+        replacement is not None and _stored_token_is_undecryptable(stored_token, before.endpoint_token)
+    )
+    fields = []
+    if token_changed or (after.aud, after.endpoint_url, after.events_requested) != (
+        before.aud,
+        before.endpoint_url,
+        before.events_requested,
+    ):
+        fields.append("stream.edit")
+    if after.status != before.status:
+        fields.append(_STATUS_AUDIT_KEYS[after.status])
+    return fields
+
+
+async def _commit_stream(
+    db: aiosqlite.Connection, edit: ConsoleEdit | None, management_fields: list[str] | None = None
+) -> None:
+    """Commit a stream change with its audit entry. Console edits record theirs beforehand."""
     if edit:
         await edit.authority.commit(db)
-    else:
-        await db.commit()
+        return
+    if management_fields:
+        await _audit_management(db, management_fields)
+    await db.commit()
 
 
-async def save_stream(stream: Stream, *, require_empty: bool = False, edit: ConsoleEdit | None = None) -> None:
+async def save_stream(
+    stream: Stream, *, require_empty: bool = False, edit: ConsoleEdit | None = None, from_management_api: bool = False
+) -> None:
     """Atomically replace the stored stream with an already prepared candidate."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
         await db.execute(_BEGIN_IMMEDIATE)
@@ -452,7 +488,7 @@ async def save_stream(stream: Stream, *, require_empty: bool = False, edit: Cons
                 stream.created_at,
             ),
         )
-        await _commit_stream(db, edit)
+        await _commit_stream(db, edit, ["stream.register"] if from_management_api else None)
 
     logger.info(
         "Created SSF stream stream_id=%s aud=%s status=%s",
@@ -603,6 +639,7 @@ async def update_stream(
     *,
     expected_id: str | None = None,
     edit: ConsoleEdit | None = None,
+    from_management_api: bool = False,
     notify: Callable[[Stream], Awaitable[object]] | None = None,
 ) -> Stream | None:
     """Update fields on the existing stream; returns None if no stream exists.
@@ -652,7 +689,15 @@ async def update_stream(
                     updated.stream_id,
                 ),
             )
-            await _commit_stream(db, edit)
+            fields = None
+            if from_management_api:
+                fields = _patch_audit_fields(
+                    stream,
+                    updated,
+                    stored_token=row["endpoint_token"],
+                    replacement=_replacement_endpoint_token(payload),
+                )
+            await _commit_stream(db, edit, fields)
 
         # Also when already enabled: asking again corrects a receiver left behind.
         if notify and payload.get("status") == "enabled":
@@ -667,15 +712,17 @@ async def update_stream(
     return updated
 
 
-async def delete_stream() -> bool:
+async def delete_stream(*, from_management_api: bool = False) -> bool:
     """Delete the current stream; returns True if a stream was deleted, False if none existed."""
     stream = await get_first_stream()
     if not stream:
         return False
-    return await delete_stream_by_id(stream.stream_id)
+    return await delete_stream_by_id(stream.stream_id, from_management_api=from_management_api)
 
 
-async def delete_stream_by_id(stream_id: str, *, edit: ConsoleEdit | None = None) -> bool:
+async def delete_stream_by_id(
+    stream_id: str, *, edit: ConsoleEdit | None = None, from_management_api: bool = False
+) -> bool:
     """Delete a specific stream by ID; returns True if deleted, False if not found."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
         await db.execute(_BEGIN_IMMEDIATE)
@@ -684,7 +731,8 @@ async def delete_stream_by_id(stream_id: str, *, edit: ConsoleEdit | None = None
         cursor = await db.execute("DELETE FROM streams WHERE stream_id = ?", (stream_id,))
         if cursor.rowcount > 0:
             await db.execute("DELETE FROM set_outbox WHERE stream_id = ? AND status = 'pending'", (stream_id,))
-        await _commit_stream(db, edit)
+        record = from_management_api and cursor.rowcount > 0
+        await _commit_stream(db, edit, ["stream.delete"] if record else None)
         deleted = cursor.rowcount > 0
     if deleted:
         logger.info("Deleted SSF stream stream_id=%s", sanitize_for_log(stream_id))
@@ -807,9 +855,10 @@ async def cancel_outbox_item(item_id: int) -> None:
         await db.commit()
 
 
-async def requeue_blocked_outbox() -> int:
+async def requeue_blocked_outbox(*, from_management_api: bool = False) -> int:
     """Make blocked deliveries retryable after an operator restores the encryption key."""
     async with aiosqlite.connect(settings.database_path) as db:
+        await db.execute(_BEGIN_IMMEDIATE)
         cursor = await db.execute(
             """
             UPDATE set_outbox
@@ -818,22 +867,30 @@ async def requeue_blocked_outbox() -> int:
             """,
             (int(time.time()),),
         )
+        if from_management_api and cursor.rowcount:
+            await _audit_management(db, ["queue.retry_blocked"])
         await db.commit()
     return cursor.rowcount
 
 
-async def delete_blocked_outbox() -> int:
+async def delete_blocked_outbox(*, from_management_api: bool = False) -> int:
     """Discard blocked deliveries that an operator has decided cannot be recovered."""
     async with aiosqlite.connect(settings.database_path) as db:
+        await db.execute(_BEGIN_IMMEDIATE)
         cursor = await db.execute("DELETE FROM set_outbox WHERE status = 'blocked'")
+        if from_management_api and cursor.rowcount:
+            await _audit_management(db, ["queue.discard_blocked"])
         await db.commit()
     return cursor.rowcount
 
 
-async def delete_pending_outbox() -> int:
+async def delete_pending_outbox(*, from_management_api: bool = False) -> int:
     """Discard all pending deliveries when an operator explicitly chooses data loss."""
     async with stream_operation_lock(), aiosqlite.connect(settings.database_path) as db:
+        await db.execute(_BEGIN_IMMEDIATE)
         cursor = await db.execute("DELETE FROM set_outbox WHERE status = 'pending'")
+        if from_management_api and cursor.rowcount:
+            await _audit_management(db, ["queue.discard_pending"])
         await db.commit()
     return cursor.rowcount
 

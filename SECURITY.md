@@ -50,6 +50,8 @@ as trusted to redirect security events. Restrict destinations with
 credential. OIDC changes require a successful administrator callback in
 the initiating session on the deployment's trusted origin.
 The audit log records changed field names or actions and a pseudonymous actor.
+Changes made with the management token are recorded as `management-api`. The
+token is shared, so the log cannot tell its holders apart.
 Limit reverse proxy access and redact query strings.
 
 ### Public endpoints (no authentication required)

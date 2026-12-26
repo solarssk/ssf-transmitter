@@ -80,6 +80,28 @@ SSF Transmitter supports **one active stream per container**. A second registrat
 
 All stream management endpoints require `Authorization: Bearer <SSF_MANAGEMENT_TOKEN>`.
 
+### Audit entries
+
+A successful change made with the management token adds one redacted entry to the
+[configuration audit](Configuration.md#admin-settings-storage), in the same
+transaction as the change. The actor is `management-api`. Entries hold no values,
+tokens or URLs.
+
+| Request | Recorded as |
+|---|---|
+| `POST /ssf/streams` | `stream.register` |
+| `PATCH /ssf/streams` | `stream.edit` if the audience, destination, token or event list changes. `stream.pause`, `stream.resume` or `stream.disable` if the status changes. One entry can hold both. |
+| `DELETE /ssf/streams` | `stream.delete` |
+| `POST /ssf/delivery/retry-blocked` | `queue.retry_blocked` |
+| `DELETE /ssf/delivery/pending` | `queue.discard_pending` |
+| `DELETE /ssf/delivery/blocked` | `queue.discard_blocked` |
+
+The path-ID forms are recorded the same way. A rejected or failed request adds
+nothing, and neither does one that changes nothing.
+Verification and directory sync requests change no configuration and are not
+recorded. If the entry cannot be written, the change is not applied and the
+request returns 500.
+
 ### `POST /ssf/streams`
 
 Registers an SSF push stream. The receiver calls this to configure where SETs are delivered.
