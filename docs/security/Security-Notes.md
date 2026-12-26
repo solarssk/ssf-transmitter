@@ -22,7 +22,7 @@ Operator checklist for production. Full threat model: [SECURITY.md](../../SECURI
 | `SSF_ALLOWED_RECEIVER_HOSTS` | Optional allowlist for receiver hostnames |
 | Rate limiting | In-app limits on webhook and management API; add nginx `limit_req` too |
 | Security headers | Automatic on all responses |
-| Undecryptable tokens | Startup pauses stream; re-register with new token |
+| Undecryptable tokens | Startup pauses an enabled stream; re-register with new token |
 
 ## Token rotation rules
 

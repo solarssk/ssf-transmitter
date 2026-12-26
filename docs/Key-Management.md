@@ -60,6 +60,8 @@ If startup logs show paused streams due to undecryptable tokens:
 2. `PATCH /ssf/streams` with the current `delivery.endpoint_url`, the new `delivery.endpoint_url_token`, and `status: enabled`.
 3. If the original encryption key is restored, call `POST /ssf/delivery/retry-blocked` to resume blocked SETs. Otherwise, review and discard unrecoverable items with `DELETE /ssf/delivery/blocked`.
 
+Events that arrived while the stream was paused are kept and sent with the new token. They are encrypted with the key that was active when they arrived: if you restore the original key before they are sent, they are blocked, and only the replacement key can read them.
+
 Saved OIDC and webhook overrides also depend on this key source. If the key
 changes, restore the previous key or use the [console recovery flags](Admin-OIDC.md#change-or-recover-sign-in)
 with known-good deployment credentials, save replacement settings, and remove
