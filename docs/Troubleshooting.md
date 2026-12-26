@@ -21,7 +21,7 @@ Common causes:
 | `SSF_WEBHOOK_TOKEN` missing in bearer mode | Set token or switch mode |
 | Database not writable | Fix volume permissions on `/app/data` |
 
-Undecryptable receiver tokens produce `⚠️` and **pause** streams — startup continues.
+Undecryptable receiver tokens produce `⚠️` and **pause** enabled streams; a disabled stream stays disabled. Startup continues.
 
 ### `undecryptable endpoint tokens and were paused`
 
@@ -40,7 +40,7 @@ You rotated `SSF_MANAGEMENT_TOKEN` or added `SSF_TOKEN_ENCRYPTION_KEY` after the
   }
 }
 ```
-4. Or delete and re-create the stream.
+4. Or delete and re-create the stream. Prefer the `PATCH`: deleting discards the events queued while the stream was paused.
 
 ## Stream / delivery
 
@@ -54,16 +54,16 @@ Since v0.5.9 you cannot set `status: enabled` without a valid receiver token. Su
 
 ### Events not reaching Apple / receiver
 
-1. Check stream status is `enabled`.
+1. Check stream status is `enabled`. A `paused` stream queues events until you enable it; a `disabled` one ignores them.
 2. Check `GET /ssf/delivery/status` for pending or blocked items.
 3. Check the Authentik webhook response says `"status": "accepted"` and `queued` is greater than zero. An ignored event or `"queued": 0` stores no SET.
 4. Check webhook auth: `SSF_WEBHOOK_AUTH_MODE=bearer` and Header Mapping in Authentik.
 5. Verify receiver URL still passes SSRF validation and allowlist (`SSF_ALLOWED_RECEIVER_HOSTS`).
 6. Failed deliveries retry indefinitely with backoff; monitor queue age and capacity. Blocked entries require operator review; if caused by a key change, restore the original encryption key and call `POST /ssf/delivery/retry-blocked`.
 
-Changing the stream endpoint, audience, receiver token, or event filter cancels pending SETs for its previous configuration. Delivery is at-least-once, so a retry may result in a duplicate if the receiver accepted a SET just before the transmitter lost its completion record.
+Changing the stream endpoint URL, audience or event filter cancels pending SETs for its previous configuration. Replacing only the receiver token keeps them and sends them with the new token. Delivery is at-least-once, so a retry may result in a duplicate if the receiver accepted a SET just before the transmitter lost its completion record.
 
-If Authentik receives `503` because the queue is full, inspect `/ssf/delivery/status` and restore receiver connectivity or resolve blocked entries. The webhook was not acknowledged, so Authentik should retry it.
+If Authentik receives `503` because the queue is full, inspect `/ssf/delivery/status` and resume a paused stream, restore receiver connectivity or resolve blocked entries. The webhook was not acknowledged, so Authentik should retry it.
 
 ### `502` on stream create
 

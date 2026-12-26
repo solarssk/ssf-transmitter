@@ -174,7 +174,7 @@ function showStream(data) {
   let help = "Event delivery is disabled.";
   if (!data.stream) help = "Connect a receiver to deliver security events.";
   else if (enabled) help = "Last receipt · " + date(data.last_accepted_at, "None yet");
-  else if (data.stream === "paused") help = "Pending deliveries are on hold.";
+  else if (data.stream === "paused") help = "Events queue until delivery resumes.";
   text("stream-help", help);
 }
 
