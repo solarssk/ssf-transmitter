@@ -2,7 +2,7 @@
 
 ## Unreleased — password changes come from `password_set`
 
-The previous body mapping read password changes from `user_write`, so changes that skip that stage, such as an administrator setting a password, were never sent. The updated [body mapping](../integrations/authentik/webhook-body.py.txt) reads `password_set` and ignores `user_write`. Updating the service image changes neither your mapping nor your rules, and the new mapping works with 0.6.1.
+The previous body mapping read password changes from `user_write`, so changes that skip that stage, such as an administrator setting a password, were never sent. The updated [body mapping](../integrations/authentik/webhook-body.py.txt) reads `password_set` and ignores `user_write`. Updating the service image changes neither your mapping nor your rules, and the new mapping works with 0.6.1. With an LDAP or Kerberos source, check [password changes](Event-Mapping.md#password-changes) first: with one source setting, a `credential-change` can be sent on every login.
 
 Change Authentik in this order, so that the switch drops nothing and sends nothing twice:
 

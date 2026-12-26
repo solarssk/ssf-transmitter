@@ -39,9 +39,14 @@ The mapping observes current state when processed; it does not reconstruct a his
 
 ### Password changes
 
-authentik logs `password_set` when a self-service or recovery flow changes a password, when an administrator sets a password or password hash, on `ak changepassword`, and when a blueprint sets a password. A flow logs none for a new account's first password, and making a password unusable (expiry, account lockdown, directory sync) logs none either. With an LDAP or Kerberos source that stores the password on login, authentik also logs `password_set` when it stores it, typically on the first login and on the first one after a change in the directory, so a `credential-change` is sent then too.
+authentik logs `password_set` when a self-service or recovery flow changes a password, when an administrator sets a password or password hash, on `ak changepassword`, and when a blueprint sets a password. A flow logs none for a new account's first password, and making a password unusable (expiry, account lockdown, directory sync) logs none either.
 
-`event.user` is not always that account: a flow left open in an administrator's session, or impersonation, can put the administrator there. The mapping resolves the affected account in both cases, so copy the whole expression.
+An LDAP or Kerberos source adds two cases:
+
+- With **Update internal password on login** (off by default), authentik also logs `password_set` each time it accepts a login through the source. With **User database + standard password** first in the password stage, that is mainly the first login and the first one after a change in the directory. If the source is tried first, or alone, it is every login: keep the built-in backend first or leave the option off.
+- When a source with password writeback refuses a new password, authentik has already logged `password_set`, so a `credential-change` is sent although the password did not change.
+
+`event.user` is not always the account whose password was set: a flow left open in an administrator's session, or impersonation, can put the administrator there. The mapping resolves the affected account in both cases, so copy the whole expression.
 
 This behavior was read from the authentik 2026.11.1 source. Other versions, and live delivery of each path, are not verified.
 

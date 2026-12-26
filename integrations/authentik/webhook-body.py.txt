@@ -19,7 +19,8 @@ def password_account(event):
     the request path, which neither of those changes.
     """
     path = (event.context or {}).get("http_request", {}).get("path", "")
-    match = re.search(r"/core/users/(\d+)/set_password(?:_hash)?/$", path)
+    # Not \d+: the API also reads "+5" as user 5, and the ORM below reads it the same way.
+    match = re.search(r"/core/users/([^/]+)/set_password(?:_hash)?/$", path)
     if match:
         target = User.objects.filter(pk=match.group(1)).first()
         return {"email": target.email, "username": target.username} if target else {}

@@ -21,7 +21,8 @@ def account(**fields):
 
 def render(monkeypatch, action, context, target=None, user=ADMIN):
     def lookup(pk):
-        return SimpleNamespace(first=lambda: target if target and str(pk) == str(target.pk) else None)
+        # int() as the ORM applies it to a primary key.
+        return SimpleNamespace(first=lambda: target if target and int(pk) == target.pk else None)
 
     module = types.ModuleType("authentik.core.models")
     module.User = SimpleNamespace(objects=SimpleNamespace(filter=lookup))
@@ -81,9 +82,16 @@ def test_password_set_without_a_request_uses_the_recorded_account(monkeypatch):
     assert_credential_change_for(render(monkeypatch, "password_set", {}, user=TARGET), TARGET)
 
 
-@pytest.mark.parametrize("endpoint", ["set_password", "set_password_hash"])
-def test_admin_api_password_set_names_the_account_in_the_path(monkeypatch, endpoint):
-    context = {"http_request": {"path": f"/api/v3/core/users/148/{endpoint}/"}}
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v3/core/users/148/set_password/",
+        "/api/v3/core/users/148/set_password_hash/",
+        "/auth/api/v3/core/users/+148/set_password/",  # a sub-path install, and an ID the API still accepts
+    ],
+)
+def test_admin_api_password_set_names_the_account_in_the_path(monkeypatch, path):
+    context = {"http_request": {"path": path}}
     impersonated = {**ADMIN, "on_behalf_of": OTHER}
     assert_credential_change_for(render(monkeypatch, "password_set", context, account(), impersonated), TARGET)
 
