@@ -13,6 +13,16 @@ quick-start on top of them, not a replacement.
 - Found a security vulnerability? Do **not** open a public issue — see
   [SECURITY.md](../SECURITY.md) for the reporting process.
 
+## PR Ready
+
+Use the [Playbook checklist](https://github.com/solarssk/playbook/blob/v0.4.0/docs/governance.md#pr-checklist). Maintainers handle triage for forks and bots.
+
+- Pick one primary label from `type: bug`, `type: feature`, `type: docs` or `type: chore`. Topic labels can stay.
+- Assign an owner and select an open milestone for planned release work. The check requires a milestone when either branch starts with `release/`. Outside those branches, confirm the release plan during review.
+- Select one documentation option in the template. Give a reason when no update is needed. Dependabot skips only the declaration.
+
+The [PR Ready pilot](workflows/pr-ready.yml) reads current GitHub fields on each edit. Fix the fields directly without pushing a new commit. The separate Docs reminder checks application changes. The pilot uses a reviewed Playbook commit ahead of the stable verifier and adds no branch protection requirement.
+
 ## Ways to contribute
 
 | Type | Where to start |
@@ -93,7 +103,7 @@ human review; CodeRabbit feedback is advisory.
 
 ## Merge protection and the engineering standard
 
-This repository follows [playbook v0.3.0](https://github.com/solarssk/playbook/tree/v0.3.0)
+This repository follows [playbook v0.4.0](https://github.com/solarssk/playbook/tree/v0.4.0)
 at Tier 2. The reusable verifier is pinned to that release's full commit SHA.
 A green verifier result covers automated checks only; its assessment remains
 partial, and repository settings are not checked on the PR path. Do not pass
