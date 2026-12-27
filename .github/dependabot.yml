@@ -13,6 +13,7 @@ updates:
       default-days: 7
     labels:
       - "dependencies"
+      - "type: chore"
     groups:
       # init/analyze (codeql.yml) must be the same version, or CodeQL
       # fails with "Loaded a configuration file for version X, but
@@ -36,6 +37,7 @@ updates:
       default-days: 7
     labels:
       - "dependencies"
+      - "type: chore"
 
   # Same, for the ClusterFuzzLite fuzzer build image — a separate directory
   # entry since Dependabot's docker ecosystem doesn't scan recursively.
@@ -47,6 +49,7 @@ updates:
       default-days: 7
     labels:
       - "dependencies"
+      - "type: chore"
 
   # atheris, hash-pinned in the fuzz image's own requirements file.
   - package-ecosystem: "pip"
@@ -57,6 +60,7 @@ updates:
       default-days: 7
     labels:
       - "dependencies"
+      - "type: chore"
     # atheris 3.1+ ships only cp312+ wheels; the OSS-Fuzz Python base image
     # runs 3.11, so #171's bump to 3.1.0 failed with "No matching
     # distribution". Lift this once the base image's Python catches up.
@@ -73,6 +77,7 @@ updates:
       default-days: 7
     labels:
       - "dependencies"
+      - "type: chore"
     groups:
       python-dependencies:
         patterns:

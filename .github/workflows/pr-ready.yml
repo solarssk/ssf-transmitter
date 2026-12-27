@@ -1,0 +1,13 @@
+name: PR Ready
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review, labeled, unlabeled, assigned, unassigned, milestoned, demilestoned]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  ready:
+    uses: solarssk/playbook/.github/workflows/pr-ready.yml@92efd2aa1be7ca599b62428a0a6bb4053d5a0f6b  # 0.5.0 pilot

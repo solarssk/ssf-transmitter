@@ -24,6 +24,13 @@ API calls, a running container, etc). If tests weren't run, say so and why.
 
 ---
 
+## Documentation impact
+
+<!-- Select exactly one. Replace the placeholder if no update is needed. -->
+
+- [ ] Docs updated
+- [ ] No doc update needed: <state the reason>
+
 ## Checklist
 
 - [ ] `ruff check .`, `ruff format --check .`, `mypy`, and `pytest` all pass locally

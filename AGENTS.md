@@ -203,6 +203,8 @@ published image; closes the matching milestone).
 
 ## Pull requests
 
+- Follow [PR Ready](.github/CONTRIBUTING.md#pr-ready). Check the live type label, assignee, release milestone when applicable and documentation choice on the latest commit before handoff.
+
 - Run `ruff check .` and `pytest` before pushing.
 - Security changes: mention operator impact in PR body (env vars, upgrade steps).
 - Operator-facing changes: update `docs/` (not only README).
