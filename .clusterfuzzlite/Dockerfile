@@ -9,7 +9,7 @@
 #   docker inspect --format='{{index .RepoDigests 0}}' gcr.io/oss-fuzz-base/base-builder-python
 # Dependabot's docker ecosystem entry for `/.clusterfuzzlite` proposes digest
 # bumps automatically.
-FROM gcr.io/oss-fuzz-base/base-builder-python@sha256:4eb7e47dca99e8881aeb3c35d54b50bdf8c44f38403ac21e4c11a3fa9b6201ef
+FROM gcr.io/oss-fuzz-base/base-builder-python@sha256:1acf413501a9ade1fcce38e141845912d816a63c5397a2fa50b279c211ef5151
 
 # `pip install .` isn't an option here: this image's own Python (3.11)
 # predates pyproject.toml's requires-python (>=3.14), so pip refuses the
