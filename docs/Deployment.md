@@ -92,13 +92,25 @@ Match `SSF_FORWARDED_ALLOW_IPS` to the Docker bridge subnet NPM uses.
 
 ## Authentik webhook
 
-Create a **Generic Webhook** notification transport:
+1. Under **Customization → Property Mappings**, create a **Webhook Mapping** for the header. Its expression returns a dictionary:
 
-| Field | Value |
-|---|---|
-| URL | `http://authentik-ssf:8000/webhook/authentik` |
-| Header | `Authorization: Bearer <SSF_WEBHOOK_TOKEN>` |
-| Events | `model_updated` (user disablement), `user_write` (password change); use [the body mapping](Event-Mapping.md) |
+   ```python
+   return {"Authorization": "Bearer <SSF_WEBHOOK_TOKEN>"}
+   ```
+
+2. Create a second Webhook Mapping with the contents of [webhook-body.py.txt](../integrations/authentik/webhook-body.py.txt).
+3. Under **Events → Notification Transports**, create a transport:
+
+   | Field | Value |
+   |---|---|
+   | Mode | Webhook (generic) |
+   | Webhook URL | `http://authentik-ssf:8000/webhook/authentik` |
+   | Webhook Header Mapping | The mapping from step 1 |
+   | Webhook Body Mapping | The mapping from step 2 |
+   | Send once | Enabled, so each event is sent once however many recipients the rule has |
+
+4. Under **Events → Notification Rules**, create a rule that uses the transport. Give it a recipient, a **Group** or **Send notification to event user**: a rule with neither sends nothing.
+5. Bind event matcher policies to the rule: `model_updated` for the model `authentik_core.user` (user disablement) and `password_set` (password change). See [Event Mapping](Event-Mapping.md).
 
 Use the Docker service name (`authentik-ssf`) so traffic stays on the internal network.
 
@@ -111,7 +123,7 @@ After the container is healthy, register the SSF stream with your receiver (e.g.
 - **SSF Config URL:** `https://idp.example.com/shared-signals/.well-known/ssf-configuration`
 - **Management API:** `POST /ssf/streams` with `Authorization: Bearer <SSF_MANAGEMENT_TOKEN>`
 
-One active stream is supported; creating a new stream replaces the previous one.
+One active stream is supported. A second registration returns HTTP 409 and leaves the existing stream unchanged; change it with [`PATCH /ssf/streams`](API.md).
 
 A **stream** is the receiver-side registration stored in SQLite: receiver URL, receiver bearer token, requested events, and status (`enabled`, `paused`, `disabled`).
 

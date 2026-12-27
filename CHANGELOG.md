@@ -37,6 +37,7 @@ Versioning: [Semantic Versioning](https://semver.org/)
 - Check SSF, signed SETs, delivery receipts and SCIM contracts in the CI test job.
 
 ### Fixed
+- Send `credential-change` for password changes that skip Authentik's `user_write` stage, such as an administrator setting a password. The [body mapping](integrations/authentik/webhook-body.py.txt) now reads `password_set` and ignores `user_write`. Before replacing your mapping, add a `password_set` event matcher to the notification rule; see [upgrading](docs/Upgrading.md#unreleased--password-changes-come-from-password_set).
 - Stop losing events while the stream is paused. Matching webhooks were ignored; they are now queued and sent, oldest first, after resume. A full queue still returns `503` and evicts nothing.
 - Stop deleting pending deliveries when only the receiver token changes, the usual fix after a `401`. They are sent with the new token, and blocked deliveries can be retried with it. Changing the audience, endpoint URL or event filter still cancels them; reordering the event list or naming every event explicitly does not.
 - Keep the focused console tab visible during keyboard navigation on narrow screens.

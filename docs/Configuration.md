@@ -22,10 +22,11 @@ Deployment settings come from environment variables. Four SCIM fields also suppo
 | `SSF_WEBHOOK_AUTH_MODE` | `bearer` | `bearer` (recommended), `hmac` (legacy), or `unsigned` (dev/lab only) |
 | `SSF_WEBHOOK_SECRET` | — | Required only when `SSF_WEBHOOK_AUTH_MODE=hmac` |
 
-Configure Authentik Generic Webhook with a Header Mapping:
+In the Authentik Generic Webhook transport, set **Webhook Header Mapping** to a Webhook Mapping whose expression returns a dictionary:
 
-- Name: `Authorization`
-- Value: `Bearer <SSF_WEBHOOK_TOKEN>`
+```python
+return {"Authorization": "Bearer <SSF_WEBHOOK_TOKEN>"}
+```
 
 Older deployments that still use `X-Authentik-Signature` must keep `SSF_WEBHOOK_AUTH_MODE=hmac` and `SSF_WEBHOOK_SECRET` explicitly set during upgrades.
 
