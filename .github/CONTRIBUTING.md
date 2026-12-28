@@ -152,4 +152,4 @@ Open a GitHub issue, or reach **@solarssk**.
 
 ## Automated review
 
-Same-repository owner and Dependabot PRs can be reviewed by the [AI reviewer](../docs/AI-Review.md). It approves only completed reviews of the current commit. Failures or findings do not grant approval. The maintainer still reviews and merges changes; this is an automated second identity, not a human review. Keep required review count at zero until the first live review is validated, then follow the documented rollout.
+Same-repository owner and Dependabot PRs can be reviewed by the [AI reviewer](../docs/AI-Review.md). Claude and Codex reviews are bound to the current commit. Findings, invalid results and internal errors do not grant approval. If both providers are unavailable, no approval is issued. The maintainer still reviews and merges changes; this is an automated second identity, not a human review. Keep required review count at zero until the first live review is validated, then follow the documented rollout.
