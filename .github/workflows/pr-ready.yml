@@ -10,4 +10,4 @@ permissions:
 
 jobs:
   ready:
-    uses: solarssk/playbook/.github/workflows/pr-ready.yml@92efd2aa1be7ca599b62428a0a6bb4053d5a0f6b  # 0.5.0 pilot
+    uses: solarssk/playbook/.github/workflows/pr-ready.yml@2de0dfdb87504c3a5023d7597342a2e9b4597c0e  # v1.0.0
