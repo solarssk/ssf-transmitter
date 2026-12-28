@@ -16,7 +16,7 @@ To enable Codex fallback, link this repository to the official Codex GitHub conn
 
 ## Read the review result
 
-Check both the **AI review** workflow run and the review attached to the current commit. A successful CI check alone does not establish that the bot approved the latest changes. After a new push, wait for a fresh review of that commit; an earlier approval does not cover the new diff.
+The same status comment format as Admitto shows commit, changes, reviewer, measured coverage, tools and workflow run, and updates in place. The status reporter is informational only; it cannot change the review verdict. Check both the **AI review** workflow run and the review attached to the current commit. A successful CI check alone does not establish that the bot approved the latest changes. After a new push, wait for a fresh review of that commit; an earlier approval does not cover the new diff.
 
 ## Run or retry a review
 
@@ -40,11 +40,11 @@ A **Codex** approval requires a verified clean response from the official connec
 
 All changed patches, including lockfiles and tests, are included. When GitHub omits or truncates a modified regular text file's patch, the publisher can reconstruct it from the exact merge-base and head blobs. It verifies both blob identities, bounds each blob to 1,000,000 bytes and total reconstructed input to 4,000,000 bytes, and requires the reconstructed patch to match GitHub's addition and deletion counts. The existing 100-file / 400,000-byte diff limit still applies. Unsupported file types or mode changes, unavailable or invalid blobs, mismatched counts, remaining missing patches, incomplete coverage, findings, malformed results, or unclassified errors produce no approval. The model's coverage declaration is not proof of perfect analysis; this remains an automated review with limited context, not an independent human audit.
 
-Once preparation reads the current head, it invalidates this reviewer's previous approval before checking eligibility and the base checkout. A new push also dismisses approvals under branch protection. Reviews include the marker `[ssf-ai-review]` so other bots' reviews are not dismissed by this workflow.
+Once preparation reads the current head, it invalidates this reviewer's previous approval before checking eligibility and the base checkout. A new push also dismisses approvals under branch protection. Reviews carry a hidden `ssf-ai-review` marker with the exact commit, so other bots' reviews are not dismissed (older `[ssf-ai-review]` markers remain supported).
 
 ## Trust boundary
 
-The workflow checks out the trusted base commit and fetches the PR patch as text. After Claude finishes, a second checkout fetches only the two shared provider helper scripts from a full SHA of the maintainer's Admitto repository, not from either PR head. For an omitted or truncated modified text patch, it downloads verified blobs through the GitHub API and compares them as bytes in an isolated temporary directory using a fixed Git diff command with repository configuration, external diff drivers, text converters, and inherited credentials disabled. It executes no PR scripts, installs no PR dependencies, and does not check out the PR head. The model is restricted to read tools in that checkout, with shell, write, network/MCP tools unavailable. The prompt and output schema also come from the base commit.
+The workflow checks out the trusted base commit and fetches the PR patch as text. A second checkout fetches only the shared provider and status helper scripts from a full SHA of the maintainer's Admitto repository, not from either PR head. For an omitted or truncated modified text patch, it downloads verified blobs through the GitHub API and compares them as bytes in an isolated temporary directory using a fixed Git diff command with repository configuration, external diff drivers, text converters, and inherited credentials disabled. It executes no PR scripts, installs no PR dependencies, and does not check out the PR head. The model is restricted to read tools in that checkout, with shell, write, network/MCP tools unavailable. The prompt and output schema also come from the base commit.
 
 PR content is untrusted input. Publication uses a separate deterministic script, validates the result, checks for credential-shaped text, and binds the review to the reviewed commit. Keep changes to this workflow, its prompt, schema, and publisher under close maintainer review.
 
