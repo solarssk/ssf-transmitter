@@ -7,26 +7,28 @@ The SSF reviewer reads changes and submits a commit-specific review as `github-a
 1. Generate a Claude subscription token on your workstation with `claude setup-token`. Store it as the repository Actions secret `CLAUDE_CODE_OAUTH_TOKEN`. Do not put it in chat, source files, or workflow logs. This uses the subscription and its shared usage limits, not an Anthropic API key. Keep the SSF secret separate from other repositories.
 2. Under **Settings → Actions → General → Workflow permissions**, enable **Allow GitHub Actions to create and approve pull requests**. Keep the default token permissions read-only; this workflow grants only `contents: read` and `pull-requests: write` to its review job.
 3. Merge the reviewer workflow through the existing PR process. It cannot validate itself before reaching the default branch: `pull_request_target` deliberately uses the trusted base definition.
-4. Open a same-repository test PR owned by the maintainer. Check that Claude completed the review and the resulting approval names the exact current head commit. Check a new push dismisses the approval and triggers another review. Check the Codex fallback on a recognised provider outage; a provider timeout must never grant approval.
-5. Only after that validation, set required approvals to **1** and enable approval of the most recent push in both the classic branch protection and the active main ruleset. Retain all CI gates, administrator enforcement, strict up-to-date checks, and conversation resolution. No bypass is needed. Keep Code Owner review off while the sole CODEOWNER is also the PR author.
-
-Do not turn on mandatory review before the first successful real review. Validate both provider paths before enabling mandatory review.
-
-To enable Codex fallback, link this repository to the official Codex GitHub connector and add the repository Actions secret `CODEX_REVIEW_TRIGGER_TOKEN`: a fine-grained maintainer PAT limited to this repository with **Issues: write** (posting the review request) and **Pull requests: read**. Do not copy tokens through logs or source. The workflow verifies the trigger identity is the repository owner. The normal job token reads the connector result.
+4. Keep the **AI review** check required on main alongside the existing CI checks. The solo maintainer can merge with zero required approvals. Keep the PR requirement, current-branch checks, conversation resolution and administrator enforcement.
+5. The workflow uses Claude only. No fallback token is needed.
 
 ## Read the review result
 
-The same status comment format as Admitto shows commit, changes, reviewer, measured coverage, tools and workflow run, and updates in place. The status reporter is informational only; it cannot change the review verdict. Check both the **AI review** workflow run and the review attached to the current commit. A successful CI check alone does not establish that the bot approved the latest changes. After a new push, wait for a fresh review of that commit; an earlier approval does not cover the new diff.
+For completed reviews the same status comment format as Admitto shows commit, changes, reviewer, measured coverage, tools and workflow run, and updates in place. The status reporter is informational only; it cannot change the review verdict. Check both the **AI review** workflow run and the review attached to the current commit. A successful CI check alone does not establish that the bot approved the latest changes. After a new push, wait for a fresh review of that commit; an earlier approval does not cover the new diff.
 
 ## Run or retry a review
 
-Owner and Dependabot PRs from this repository targeting the default branch trigger review automatically after a 30-second debounce. Forks, drafts, other authors, and other base branches are excluded from this automation; they need manual review.
+Owner and Dependabot PRs from this repository targeting the default branch trigger review automatically after a 30-second debounce. The workflow rejects untrusted PRs before loading credentials. Review external contributions manually and use a maintainer branch for integration.
 
-To rerun, use the **AI review** workflow in Actions, select the default branch, and enter the PR number. Only the repository owner may manually dispatch or rerun a review via that route. The same classifier and Codex connector used by Admitto distinguish confirmed provider outages (including an empty pre-model error) from malformed results and internal errors. A confirmed outage without a Claude result triggers Codex instead of repeatedly consuming the Claude subscription. A returned result is never discarded in favour of fallback. The preparation step logs the number of files and total diff size, or a safe validation reason if preparation fails. Split a PR that exceeds the limit; the reviewer never truncates the diff to fit. A file coverage mismatch reports only missing, unexpected, and duplicate path counts (not the raw path strings). Check that the reviewer used the changed-file manifest rather than including files read only for context. Rerun after correcting the cause; an inexact coverage list is never accepted. Raw API and provider errors are not logged.
+To retry a failed required check, rerun the original PR job so the result stays on that commit. A manual dispatch on the default branch can request another review by PR number. Claude has a 15-minute timeout. A timeout without a classified provider response fails.
 
-Claude has a 15-minute timeout, Codex polls for up to eight minutes, and the full job has a 30-minute limit. Both use subscriptions, not a paid API key. The helper implementation is shared directly from Admitto at a reviewed, pinned commit; updates require review of that commit.
+## What the check means
 
-## Approval rules
+| Result | Check | GitHub approval |
+|---|---|---|
+| Complete clean review | Pass | Approved for the reviewed commit |
+| Confirmed quota limit, service outage or empty pre-model provider failure | Pass with **not verified** warning | None. Inspect the diff before merging. |
+| Findings, malformed or partial output, stale target, missing credentials or internal failure | Fail | None |
+
+An unverified result requires an empty model output and a recognized availability reason. The workflow rechecks the head, base and diff before recording that state. It records a warning in the job summary and updates the PR status comment. It never submits an approval for that outcome.
 
 A completed **Claude** approval requires all of the following:
 
@@ -35,8 +37,6 @@ A completed **Claude** approval requires all of the following:
 - The verdict is approve with no blocking findings.
 - The full file list and patches are readable, match GitHub's change counts, and fit the 100-file / 400,000-byte review limit (UTF-8, including file metadata).
 - The head commit, base commit, and complete diff are unchanged before publication. A post-publication check confirms the head and base again; if the target changed or cannot be checked, the publisher withdraws the exact approval it created.
-
-A **Codex** approval requires a verified clean response from the official connector for the exact current commit, requested for the current head and base pair. A base change requires a fresh request and receipt. It describes the Codex result rather than claiming Claude-style file coverage. Findings, stale replies and API errors do not approve. If both providers are unavailable, including a timeout, no approval is granted. Missing credentials, authentication/configuration errors, an unlinked Codex connector and unknown failures also fail closed. Required checks, complete readable diff validation and pre/post-publication target checks remain in force.
 
 All changed patches, including lockfiles and tests, are included. When GitHub omits or truncates a modified regular text file's patch, the publisher can reconstruct it from the exact merge-base and head blobs. It verifies both blob identities, bounds each blob to 1,000,000 bytes and total reconstructed input to 4,000,000 bytes, and requires the reconstructed patch to match GitHub's addition and deletion counts. The existing 100-file / 400,000-byte diff limit still applies. Unsupported file types or mode changes, unavailable or invalid blobs, mismatched counts, remaining missing patches, incomplete coverage, findings, malformed results, or unclassified errors produce no approval. The model's coverage declaration is not proof of perfect analysis; this remains an automated review with limited context, not an independent human audit.
 

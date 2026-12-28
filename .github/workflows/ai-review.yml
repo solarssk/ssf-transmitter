@@ -24,12 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     if: >-
-      (github.event_name == 'pull_request_target' &&
-       !github.event.pull_request.draft &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       github.event.pull_request.base.ref == github.event.repository.default_branch &&
-       (github.event.pull_request.user.login == github.repository_owner ||
-        github.event.pull_request.user.login == 'dependabot[bot]')) ||
+      github.event_name == 'pull_request_target' ||
       (github.event_name == 'workflow_dispatch' &&
        github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
        github.actor_id == github.event.repository.owner.id)
@@ -49,6 +44,7 @@ jobs:
           set -euo pipefail
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
           [[ "$TRIGGERING_ACTOR" =~ ^[A-Za-z0-9-]+$ || "$TRIGGERING_ACTOR" == 'dependabot[bot]' ]]
+          # Fail the required check before loading secrets for any ineligible PR.
           TARGET="$RUNNER_TEMP/review-target.json"
           gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" > "$TARGET"
           jq -e --arg repo "$GITHUB_REPOSITORY" --arg owner "$GITHUB_REPOSITORY_OWNER" --arg branch "$DEFAULT_BRANCH" '
@@ -102,7 +98,7 @@ jobs:
             echo "schema=$(jq -c . .github/ai-review/schema.json)"
           } >> "$GITHUB_OUTPUT"
 
-      # Reuse the same provider classifier, Codex connector and status renderer as Admitto.
+      # Reuse the same provider classifier and status renderer as Admitto.
       # This is trusted maintainer code pinned to a full commit, never the PR head.
       - name: Check out shared reviewer tools
         id: shared
@@ -115,7 +111,6 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/ai-review-outcome.mjs
-            scripts/ai-review-codex.mjs
             scripts/ai-review-status.mjs
           sparse-checkout-cone-mode: false
 
@@ -167,24 +162,6 @@ jobs:
           CLAUDE_EXECUTION_FILE: ${{ steps.model.outputs.execution_file }}
         run: node .ai-review-tools/scripts/ai-review-outcome.mjs
 
-      - name: Request Codex subscription fallback
-        id: codex
-        if: ${{ !cancelled() && steps.claude_status.outputs.status == 'unavailable' && steps.model.outputs.structured_output == '' }}
-        timeout-minutes: 9
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CODEX_REVIEW_TRIGGER_TOKEN: ${{ secrets.CODEX_REVIEW_TRIGGER_TOKEN }}
-          ALLOW_DEPENDABOT: 'true'
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          HEAD_SHA: ${{ steps.prepare.outputs.head_sha }}
-          BASE_SHA: ${{ steps.target.outputs.base_sha }}
-        run: |
-          set -euo pipefail
-          python3 scripts/ai-review.py check-target
-          node .ai-review-tools/scripts/ai-review-codex.mjs
-
       - name: Publish the review of the exact commit
         id: publish
         if: ${{ !cancelled() && steps.claude_status.outcome == 'success' }}
@@ -195,10 +172,7 @@ jobs:
           MODEL_OUTCOME: ${{ steps.model.outcome }}
           STRUCTURED: ${{ steps.model.outputs.structured_output }}
           CLAUDE_STATUS: ${{ steps.claude_status.outputs.status }}
-          CODEX_STATUS: ${{ steps.codex.outputs.status }}
-          CODEX_RESULT_ID: ${{ steps.codex.outputs.resultId }}
-          CODEX_RESULT_KIND: ${{ steps.codex.outputs.resultKind }}
-          CODEX_OUTCOME: ${{ steps.codex.outcome }}
+          CLAUDE_REASON: ${{ steps.claude_status.outputs.reason }}
         run: python3 scripts/ai-review.py submit
 
       - name: Update the AI review status
@@ -212,12 +186,9 @@ jobs:
           BASE_SHA: ${{ steps.target.outputs.base_sha }}
           BASE_REF: ${{ github.event.repository.default_branch }}
           REVIEW_TIMEOUT_MINUTES: 15
-          STATUS_STATE: ${{ steps.publish.outputs.state || (steps.claude_status.outputs.status == 'unavailable' && 'codex-error' || 'failed') }}
+          STATUS_STATE: ${{ steps.publish.outputs.state || 'failed' }}
           STATUS_DETAIL: ${{ steps.claude_status.outputs.reason }}
           CLAUDE_REASON: ${{ steps.claude_status.outputs.reason }}
-          CODEX_REASON: ${{ steps.codex.outputs.reason }}
-          CODEX_RESULT_ID: ${{ steps.codex.outputs.resultId }}
-          CODEX_RESULT_KIND: ${{ steps.codex.outputs.resultKind }}
           STRUCTURED: ${{ steps.model.outputs.structured_output }}
           CLAUDE_EXECUTION_FILE: ${{ steps.model.outputs.execution_file }}
           REVIEW_OUTCOME: ${{ steps.model.outcome }}

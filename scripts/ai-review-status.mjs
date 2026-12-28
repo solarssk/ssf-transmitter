@@ -38,7 +38,12 @@ export async function publishStatus(env = process.env, api = createApi(env.GH_TO
     facts.coverage = facts.log.results === 0 ? 'unknown' :
       { ...diffCoverage(sections, facts.log.ranges), atLeast: facts.log.unmeasurable }
   }
-  const body = renderStatus(facts).replace('/blob/main/docs/dev/ai-review.md', '/blob/main/docs/AI-Review.md')
+  const body = env.STATUS_STATE === 'unverified'
+    ? [STATUS_MARKER, '## ⚠️ AI review: not verified',
+        'Claude was unavailable for this commit. No approval was issued. Review the diff before merging.',
+        'Commit `' + target.head + '` · [Workflow run](https://github.com/' + env.GITHUB_REPOSITORY + '/actions/runs/' + env.GITHUB_RUN_ID + ')',
+      ].join('\n\n')
+    : renderStatus(facts).replace('/blob/main/docs/dev/ai-review.md', '/blob/main/docs/AI-Review.md')
   await upsertComment(api, { repository: env.GITHUB_REPOSITORY, number: env.PR_NUMBER, marker: STATUS_MARKER, body })
 }
 
