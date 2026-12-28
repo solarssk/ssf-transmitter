@@ -15,7 +15,7 @@ quick-start on top of them, not a replacement.
 
 ## PR Ready
 
-Use the [Playbook checklist](https://github.com/solarssk/playbook/blob/2de0dfdb87504c3a5023d7597342a2e9b4597c0e/docs/governance.md#pr-checklist). Maintainers handle triage for forks and bots.
+Use the [Playbook checklist](https://github.com/solarssk/playbook/blob/b2dd6de2fd46e558dedd75fc2608a66b416916e9/docs/governance.md#pr-checklist). Maintainers handle triage for forks and bots.
 
 - Pick one primary label from `type: bug`, `type: feature`, `type: docs` or `type: chore`. Topic labels can stay.
 - Assign an owner and select an open milestone for planned release work. The check requires a milestone when either branch starts with `release/`. Outside those branches, confirm the release plan during review.
