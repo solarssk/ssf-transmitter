@@ -491,7 +491,26 @@ def test_workflow_never_checks_out_pr_code():
     assert '--tools "Read,Grep,Glob"' in workflow
     assert "--permission-mode dontAsk" in workflow
     assert "--strict-mcp-config" in workflow
-    assert "MODEL_OUTCOME: ${{ steps.model.outcome }}" in workflow
+    assert (
+        "MODEL_OUTCOME: ${{ steps.retry_two.outcome != 'skipped' && steps.retry_two.outcome || "
+        "steps.retry_one.outcome != 'skipped' && steps.retry_one.outcome || steps.model.outcome }}"
+    ) in workflow
+    assert (
+        "STRUCTURED: ${{ steps.retry_two.outputs.structured_output || "
+        "steps.retry_one.outputs.structured_output || steps.model.outputs.structured_output }}"
+    ) in workflow
+
+
+def test_workflow_retries_only_failed_actions_without_a_result():
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ai-review.yml").read_text()
+    for previous in ("model", "retry_one"):
+        condition = (
+            f"!cancelled() && steps.{previous}.outcome == 'failure' && steps.{previous}.outputs.structured_output == ''"
+        )
+        assert workflow.count(condition) == 2  # wait and retry
+    assert workflow.count("uses: anthropics/claude-code-action@") == 3
+    assert workflow.count("timeout-minutes: 15") == 3
+    assert workflow.count("run: python3 scripts/ai-review.py submit") == 1
 
 
 def test_closed_pr_between_validation_and_post_is_not_approved(monkeypatch, tmp_path):
