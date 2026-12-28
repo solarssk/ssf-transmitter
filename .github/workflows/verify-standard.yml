@@ -10,4 +10,4 @@ permissions:
 
 jobs:
   verify:
-    uses: solarssk/playbook/.github/workflows/verify-tier.yml@b890db31e9353b4e3d906f0a454ec5f9926dc878  # v0.4.0
+    uses: solarssk/playbook/.github/workflows/verify-tier.yml@2de0dfdb87504c3a5023d7597342a2e9b4597c0e  # v1.0.0
