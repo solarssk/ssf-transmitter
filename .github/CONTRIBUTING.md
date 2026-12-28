@@ -15,7 +15,7 @@ quick-start on top of them, not a replacement.
 
 ## PR Ready
 
-Use the [Playbook checklist](https://github.com/solarssk/playbook/blob/2de0dfdb87504c3a5023d7597342a2e9b4597c0e/docs/governance.md#pr-checklist). Maintainers handle triage for forks and bots.
+Use the [Playbook checklist](https://github.com/solarssk/playbook/blob/b2dd6de2fd46e558dedd75fc2608a66b416916e9/docs/governance.md#pr-checklist). Maintainers handle triage for forks and bots.
 
 - Pick one primary label from `type: bug`, `type: feature`, `type: docs` or `type: chore`. Topic labels can stay.
 - Assign an owner and select an open milestone for planned release work. The check requires a milestone when either branch starts with `release/`. Outside those branches, confirm the release plan during review.
@@ -103,7 +103,7 @@ human review; CodeRabbit feedback is advisory.
 
 ## Merge protection and the engineering standard
 
-This repository follows [playbook v0.4.0](https://github.com/solarssk/playbook/tree/v0.4.0)
+This repository follows [playbook v1.0.1](https://github.com/solarssk/playbook/tree/v1.0.1)
 at Tier 2. The reusable verifier is pinned to that release's full commit SHA.
 A green verifier result covers automated checks only; its assessment remains
 partial, and repository settings are not checked on the PR path. Do not pass
@@ -121,6 +121,7 @@ These exact check contexts are required, all bound to the GitHub Actions app
 
 | Required check | Purpose |
 |---|---|
+| `AI review` | Claude review or an explicit unverified result during a provider outage |
 | `Test and lint` | Tests, lint, types, workflow audits, dependency audit and image checks |
 | `Analyze (python)` | Python CodeQL analysis |
 | `Analyze (actions)` | GitHub Actions CodeQL analysis |
@@ -152,4 +153,4 @@ Open a GitHub issue, or reach **@solarssk**.
 
 ## Automated review
 
-Same-repository owner and Dependabot PRs can be reviewed by the [AI reviewer](../docs/AI-Review.md). Claude and Codex reviews are bound to the current commit. Findings, invalid results and internal errors do not grant approval. If both providers are unavailable, no approval is issued. The maintainer still reviews and merges changes; this is an automated second identity, not a human review. Keep required review count at zero until the first live review is validated, then follow the documented rollout.
+The [AI reviewer](../docs/AI-Review.md) checks same-repository maintainer and Dependabot PRs. Findings, invalid output and internal errors block the check. A confirmed Claude outage or quota limit passes with a **not verified** warning and no approval. Review those changes manually before merging.

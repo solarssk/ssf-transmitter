@@ -274,15 +274,13 @@ jobs:
           sparse-checkout: |
             scripts/ai-review-outcome.mjs
             scripts/ai-review-outcome.test.mjs
-            scripts/ai-review-codex.mjs
-            scripts/ai-review-codex.test.mjs
             scripts/ai-review-status.mjs
             .github/workflows/ai-review.yml
           sparse-checkout-cone-mode: false
 
       - name: Test shared provider code and the SSF adapter
         run: |
-          node --test .ai-review-tools/scripts/ai-review-outcome.test.mjs .ai-review-tools/scripts/ai-review-codex.test.mjs
+          node --test .ai-review-tools/scripts/ai-review-outcome.test.mjs
           node --test scripts/ai-review-status.test.mjs
 
   dependency-lock:
