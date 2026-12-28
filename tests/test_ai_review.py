@@ -437,6 +437,7 @@ def test_submit_binds_approval_to_exact_head(monkeypatch, tmp_path):
     )
     monkeypatch.setenv("STRUCTURED", result())
     monkeypatch.setenv("MODEL_OUTCOME", "success")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
     monkeypatch.setattr(review, "pages", lambda path: files)
     posts = []
 
@@ -450,6 +451,8 @@ def test_submit_binds_approval_to_exact_head(monkeypatch, tmp_path):
     assert review.submit()
     assert posts[0]["commit_id"] == "a" * 40
     assert posts[0]["event"] == "APPROVE"
+    assert posts[0]["body"].startswith(f"<!-- ssf-ai-review:{'a' * 40} -->\n**AI review**")
+    assert (tmp_path / "output").read_text() == "state=approved\n"
 
 
 def test_only_this_reviewers_approvals_are_dismissed(monkeypatch):
@@ -475,12 +478,22 @@ def test_only_this_reviewers_approvals_are_dismissed(monkeypatch):
             "commit_id": "a" * 40,
             "body": "[ssf-ai-review] quoted",
         },
+        {
+            "id": 4,
+            "user": {"login": review.BOT},
+            "state": "APPROVED",
+            "commit_id": "a" * 40,
+            "body": f"<!-- ssf-ai-review:{'a' * 40} -->",
+        },
     ]
     monkeypatch.setattr(review, "pages", lambda path: records)
     calls = []
     monkeypatch.setattr(review, "api", lambda path, method, body: calls.append(path))
     review.dismiss("a" * 40)
-    assert calls == ["repos/solarssk/ssf-transmitter/pulls/12/reviews/1/dismissals"]
+    assert calls == [
+        "repos/solarssk/ssf-transmitter/pulls/12/reviews/1/dismissals",
+        "repos/solarssk/ssf-transmitter/pulls/12/reviews/4/dismissals",
+    ]
 
 
 def test_workflow_never_checks_out_pr_code():
@@ -498,6 +511,8 @@ def test_workflow_never_checks_out_pr_code():
 def test_workflow_uses_pinned_shared_provider_tools():
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ai-review.yml").read_text()
     assert "repository: solarssk/admitto" in workflow
+    assert "scripts/ai-review-status.mjs" in workflow
+    assert "node scripts/ai-review-status.mjs" in workflow
     assert "ref: 3eee5e44ca76d284dff921ed16d3c682f407eea8" in workflow
     assert "steps.claude_status.outputs.status == 'unavailable'" in workflow
     assert "steps.model.outputs.structured_output == ''" in workflow
