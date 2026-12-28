@@ -513,7 +513,7 @@ def test_workflow_uses_pinned_shared_provider_tools():
     assert "repository: solarssk/admitto" in workflow
     assert "scripts/ai-review-status.mjs" in workflow
     assert "node scripts/ai-review-status.mjs" in workflow
-    assert "ref: 3eee5e44ca76d284dff921ed16d3c682f407eea8" in workflow
+    assert "ref: ed6d68fbc777114dc260cdbe343c5787d05750af" in workflow
     assert "steps.claude_status.outputs.status == 'unavailable'" in workflow
     assert "steps.model.outputs.structured_output == ''" in workflow
     assert "Configure the repository CLAUDE_CODE_OAUTH_TOKEN secret. No approval issued." in workflow
