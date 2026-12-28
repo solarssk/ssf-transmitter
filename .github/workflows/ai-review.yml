@@ -22,7 +22,7 @@ jobs:
   review:
     name: AI review
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 30
     if: >-
       (github.event_name == 'pull_request_target' &&
        !github.event.pull_request.draft &&
@@ -78,7 +78,9 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           CHECKOUT_SHA: ${{ steps.target.outputs.base_sha }}
-        run: python3 scripts/ai-review.py prepare
+        run: |
+          python3 scripts/ai-review.py prepare
+          echo "head_sha=$(jq -r .head .ai-review/target.json)" >> "$GITHUB_OUTPUT"
 
       - name: Load reviewer configuration
         id: config
@@ -87,8 +89,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$CLAUDE_TOKEN" ]; then
-            echo 'Configure the repository CLAUDE_CODE_OAUTH_TOKEN secret. No approval issued.'
-            exit 1
+            echo 'present=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'present=true' >> "$GITHUB_OUTPUT"
           fi
           DELIM="EOF_$(openssl rand -hex 12)"
           {
@@ -101,6 +104,7 @@ jobs:
 
       - name: Review the complete diff
         id: model
+        if: steps.config.outputs.present == 'true'
         continue-on-error: true
         timeout-minutes: 15
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
@@ -119,64 +123,61 @@ jobs:
             --strict-mcp-config
             --json-schema '${{ steps.config.outputs.schema }}'
 
-      # Only retry a failed action with no structured result. Findings, incomplete
-      # reviews and non-empty invalid results still go straight to the publisher.
-      - name: Wait before review retry 1
-        if: ${{ !cancelled() && steps.model.outcome == 'failure' && steps.model.outputs.structured_output == '' }}
-        run: sleep 20
-
-      - name: Retry review (1/2)
-        id: retry_one
-        if: ${{ !cancelled() && steps.model.outcome == 'failure' && steps.model.outputs.structured_output == '' }}
-        continue-on-error: true
-        timeout-minutes: 15
-        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+      # Reuse the same provider classifier and Codex connector as Admitto.
+      # This is trusted maintainer code pinned to a full commit, never the PR head.
+      - name: Check out shared reviewer tools
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.config.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}
-          allowed_bots: dependabot[bot]
-          prompt: ${{ steps.config.outputs.prompt }}
-          claude_args: >-
-            --model claude-sonnet-5-5
-            --max-turns 20
-            --tools "Read,Grep,Glob"
-            --permission-mode dontAsk
-            --allowedTools "Read(./**)"
-            --disallowedTools "mcp__*"
-            --strict-mcp-config
-            --json-schema '${{ steps.config.outputs.schema }}'
+          repository: solarssk/admitto
+          ref: 3eee5e44ca76d284dff921ed16d3c682f407eea8
+          path: .ai-review-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ai-review-outcome.mjs
+            scripts/ai-review-codex.mjs
+          sparse-checkout-cone-mode: false
 
-      - name: Wait before review retry 2
-        if: ${{ !cancelled() && steps.retry_one.outcome == 'failure' && steps.retry_one.outputs.structured_output == '' }}
-        run: sleep 20
+      - name: Classify Claude outcome
+        id: claude_status
+        if: ${{ !cancelled() && success() && steps.config.outcome == 'success' }}
+        env:
+          CLAUDE_OUTCOME: ${{ steps.model.outcome }}
+          CLAUDE_CREDENTIAL_PRESENT: ${{ steps.config.outputs.present }}
+          CLAUDE_STRUCTURED: ${{ steps.model.outputs.structured_output }}
+          CLAUDE_EXECUTION_FILE: ${{ steps.model.outputs.execution_file }}
+        run: node .ai-review-tools/scripts/ai-review-outcome.mjs
 
-      - name: Retry review (2/2)
-        id: retry_two
-        if: ${{ !cancelled() && steps.retry_one.outcome == 'failure' && steps.retry_one.outputs.structured_output == '' }}
+      - name: Request Codex subscription fallback
+        id: codex
+        if: ${{ !cancelled() && steps.claude_status.outputs.status == 'unavailable' && steps.model.outputs.structured_output == '' }}
+        timeout-minutes: 9
         continue-on-error: true
-        timeout-minutes: 15
-        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}
-          allowed_bots: dependabot[bot]
-          prompt: ${{ steps.config.outputs.prompt }}
-          claude_args: >-
-            --model claude-sonnet-5-5
-            --max-turns 20
-            --tools "Read,Grep,Glob"
-            --permission-mode dontAsk
-            --allowedTools "Read(./**)"
-            --disallowedTools "mcp__*"
-            --strict-mcp-config
-            --json-schema '${{ steps.config.outputs.schema }}'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODEX_REVIEW_TRIGGER_TOKEN: ${{ secrets.CODEX_REVIEW_TRIGGER_TOKEN }}
+          ALLOW_DEPENDABOT: 'true'
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAD_SHA: ${{ steps.prepare.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ai-review.py check-target
+          node .ai-review-tools/scripts/ai-review-codex.mjs
 
       - name: Publish the review of the exact commit
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.claude_status.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          MODEL_OUTCOME: ${{ steps.retry_two.outcome != 'skipped' && steps.retry_two.outcome || steps.retry_one.outcome != 'skipped' && steps.retry_one.outcome || steps.model.outcome }}
-          STRUCTURED: ${{ steps.retry_two.outputs.structured_output || steps.retry_one.outputs.structured_output || steps.model.outputs.structured_output }}
+          MODEL_OUTCOME: ${{ steps.model.outcome }}
+          STRUCTURED: ${{ steps.model.outputs.structured_output }}
+          CLAUDE_STATUS: ${{ steps.claude_status.outputs.status }}
+          CLAUDE_REASON: ${{ steps.claude_status.outputs.reason }}
+          CODEX_STATUS: ${{ steps.codex.outputs.status }}
+          CODEX_REASON: ${{ steps.codex.outputs.reason }}
+          CODEX_RESULT_ID: ${{ steps.codex.outputs.resultId }}
+          CODEX_RESULT_KIND: ${{ steps.codex.outputs.resultKind }}
+          CODEX_OUTCOME: ${{ steps.codex.outcome }}
         run: python3 scripts/ai-review.py submit
