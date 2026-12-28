@@ -22,7 +22,7 @@ jobs:
   review:
     name: AI review
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 50
     if: >-
       (github.event_name == 'pull_request_target' &&
        !github.event.pull_request.draft &&
@@ -119,12 +119,64 @@ jobs:
             --strict-mcp-config
             --json-schema '${{ steps.config.outputs.schema }}'
 
+      # Only retry a failed action with no structured result. Findings, incomplete
+      # reviews and non-empty invalid results still go straight to the publisher.
+      - name: Wait before review retry 1
+        if: ${{ !cancelled() && steps.model.outcome == 'failure' && steps.model.outputs.structured_output == '' }}
+        run: sleep 20
+
+      - name: Retry review (1/2)
+        id: retry_one
+        if: ${{ !cancelled() && steps.model.outcome == 'failure' && steps.model.outputs.structured_output == '' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          allowed_bots: dependabot[bot]
+          prompt: ${{ steps.config.outputs.prompt }}
+          claude_args: >-
+            --model claude-sonnet-5-5
+            --max-turns 20
+            --tools "Read,Grep,Glob"
+            --permission-mode dontAsk
+            --allowedTools "Read(./**)"
+            --disallowedTools "mcp__*"
+            --strict-mcp-config
+            --json-schema '${{ steps.config.outputs.schema }}'
+
+      - name: Wait before review retry 2
+        if: ${{ !cancelled() && steps.retry_one.outcome == 'failure' && steps.retry_one.outputs.structured_output == '' }}
+        run: sleep 20
+
+      - name: Retry review (2/2)
+        id: retry_two
+        if: ${{ !cancelled() && steps.retry_one.outcome == 'failure' && steps.retry_one.outputs.structured_output == '' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          allowed_bots: dependabot[bot]
+          prompt: ${{ steps.config.outputs.prompt }}
+          claude_args: >-
+            --model claude-sonnet-5-5
+            --max-turns 20
+            --tools "Read,Grep,Glob"
+            --permission-mode dontAsk
+            --allowedTools "Read(./**)"
+            --disallowedTools "mcp__*"
+            --strict-mcp-config
+            --json-schema '${{ steps.config.outputs.schema }}'
+
       - name: Publish the review of the exact commit
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          MODEL_OUTCOME: ${{ steps.model.outcome }}
-          STRUCTURED: ${{ steps.model.outputs.structured_output }}
+          MODEL_OUTCOME: ${{ steps.retry_two.outcome != 'skipped' && steps.retry_two.outcome || steps.retry_one.outcome != 'skipped' && steps.retry_one.outcome || steps.model.outcome }}
+          STRUCTURED: ${{ steps.retry_two.outputs.structured_output || steps.retry_one.outputs.structured_output || steps.model.outputs.structured_output }}
         run: python3 scripts/ai-review.py submit
