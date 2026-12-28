@@ -102,6 +102,40 @@ jobs:
             echo "schema=$(jq -c . .github/ai-review/schema.json)"
           } >> "$GITHUB_OUTPUT"
 
+      # Reuse the same provider classifier, Codex connector and status renderer as Admitto.
+      # This is trusted maintainer code pinned to a full commit, never the PR head.
+      - name: Check out shared reviewer tools
+        id: shared
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.config.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: solarssk/admitto
+          ref: 3eee5e44ca76d284dff921ed16d3c682f407eea8
+          path: .ai-review-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ai-review-outcome.mjs
+            scripts/ai-review-codex.mjs
+            scripts/ai-review-status.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Report that the review started
+        id: started
+        if: ${{ !cancelled() && steps.shared.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          HEAD_SHA: ${{ steps.prepare.outputs.head_sha }}
+          BASE_SHA: ${{ steps.target.outputs.base_sha }}
+          BASE_REF: ${{ github.event.repository.default_branch }}
+          REVIEW_TIMEOUT_MINUTES: 15
+          STATUS_STATE: reviewing
+        run: |
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+          node scripts/ai-review-status.mjs
+
       - name: Review the complete diff
         id: model
         if: steps.config.outputs.present == 'true'
@@ -122,21 +156,6 @@ jobs:
             --disallowedTools "mcp__*"
             --strict-mcp-config
             --json-schema '${{ steps.config.outputs.schema }}'
-
-      # Reuse the same provider classifier and Codex connector as Admitto.
-      # This is trusted maintainer code pinned to a full commit, never the PR head.
-      - name: Check out shared reviewer tools
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.config.outcome == 'success' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: solarssk/admitto
-          ref: 3eee5e44ca76d284dff921ed16d3c682f407eea8
-          path: .ai-review-tools
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/ai-review-outcome.mjs
-            scripts/ai-review-codex.mjs
-          sparse-checkout-cone-mode: false
 
       - name: Classify Claude outcome
         id: claude_status
@@ -166,6 +185,7 @@ jobs:
           node .ai-review-tools/scripts/ai-review-codex.mjs
 
       - name: Publish the review of the exact commit
+        id: publish
         if: ${{ !cancelled() && steps.claude_status.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -181,3 +201,26 @@ jobs:
           CODEX_RESULT_KIND: ${{ steps.codex.outputs.resultKind }}
           CODEX_OUTCOME: ${{ steps.codex.outcome }}
         run: python3 scripts/ai-review.py submit
+
+      - name: Update the AI review status
+        if: ${{ !cancelled() && steps.shared.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          HEAD_SHA: ${{ steps.prepare.outputs.head_sha }}
+          BASE_SHA: ${{ steps.target.outputs.base_sha }}
+          BASE_REF: ${{ github.event.repository.default_branch }}
+          REVIEW_TIMEOUT_MINUTES: 15
+          STATUS_STATE: ${{ steps.publish.outputs.state || (steps.claude_status.outputs.status == 'unavailable' && 'codex-error' || 'failed') }}
+          STATUS_DETAIL: ${{ steps.claude_status.outputs.reason }}
+          CLAUDE_REASON: ${{ steps.claude_status.outputs.reason }}
+          CODEX_REASON: ${{ steps.codex.outputs.reason }}
+          CODEX_RESULT_ID: ${{ steps.codex.outputs.resultId }}
+          CODEX_RESULT_KIND: ${{ steps.codex.outputs.resultKind }}
+          STRUCTURED: ${{ steps.model.outputs.structured_output }}
+          CLAUDE_EXECUTION_FILE: ${{ steps.model.outputs.execution_file }}
+          REVIEW_OUTCOME: ${{ steps.model.outcome }}
+          REVIEW_STARTED: ${{ steps.started.outputs.started }}
+        run: node scripts/ai-review-status.mjs
