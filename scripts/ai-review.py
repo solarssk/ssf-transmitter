@@ -92,7 +92,7 @@ def dismiss(head: str) -> None:
             review["user"]["login"] == BOT
             and review["state"] == "APPROVED"
             and review["commit_id"] == head
-            and review.get("body", "").startswith("[ssf-ai-review]")
+            and review.get("body", "").startswith(("[ssf-ai-review]", "<!-- ssf-ai-review:"))
         ):
             api(
                 prefix() + f"/reviews/{review['id']}/dismissals",
@@ -278,6 +278,9 @@ def prepare() -> None:
         raise ReviewValidationError("PR changed while collecting the diff")
     STATE.mkdir(exist_ok=True)
     (STATE / "pr.diff").write_text(diff)
+    (STATE / "files.json").write_text(
+        json.dumps([{key: file[key] for key in ("additions", "deletions")} for file in files])
+    )
     (STATE / "target.json").write_text(
         json.dumps(
             {
@@ -401,7 +404,12 @@ def submit() -> bool:
     if hashlib.sha256(diff.encode()).hexdigest() != target["digest"]:
         raise ReviewValidationError("Diff changed; no review published")
     approve, source, text = provider_verdict(target)
-    body = f"[ssf-ai-review] {source} of `{target['head']}`. The maintainer merges; CI still applies.\n\n{text}"
+    heading = "AI review" if source == "Automated Claude review" else source
+    body = (
+        f"<!-- ssf-ai-review:{target['head']} -->\n"
+        f"**{heading}** of `{target['head'][:7]}` (automated, second identity; the maintainer merges). "
+        f"Model, coverage and run details are in the AI review status comment.\n\n{text}"
+    )
     # Full comparison immediately before posting, including the base commit.
     final = api(prefix())
     if not eligible(final) or snapshot(final) != snapshot(current):
@@ -425,6 +433,19 @@ def submit() -> bool:
                 {"message": "Unable to confirm the reviewed target after publication; approval withdrawn."},
             )
             raise
+    output_file = os.environ.get("GITHUB_OUTPUT")
+    if output_file:
+        if source == "Codex subscription fallback":
+            state = "codex-clean" if approve else "codex-findings"
+        elif source.startswith("Conditional approval"):
+            state = "no-provider"
+        else:
+            state = "approved" if approve else "findings"
+        try:
+            with Path(output_file).open("a") as output:
+                output.write(f"state={state}\n")
+        except OSError:
+            logger.warning("Unable to record the review status for the status comment")
     return approve
 
 
