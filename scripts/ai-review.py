@@ -372,8 +372,16 @@ def provider_verdict(target: dict) -> tuple[bool, str, str]:
     # This path covers provider unavailability only; unknown/validation/API failures fail closed.
     reason = os.environ.get("CLAUDE_REASON", "")
     codex_reason = os.environ.get("CODEX_REASON", "")
-    if not re.fullmatch(r"[a-z_]{1,80}", reason) or not re.fullmatch(r"[a-z_]{1,80}", codex_reason):
-        raise ReviewValidationError("Invalid provider failure reason")
+    transient_reasons = {
+        "rate_limit",
+        "overloaded",
+        "server_error",
+        "usage_limit",
+        "provider_service",
+        "no_model_response",
+    }
+    if reason not in transient_reasons or codex_reason != "review_timeout":
+        raise ReviewValidationError("Provider configuration or unconfirmed outage; no policy approval")
     return (
         True,
         "Conditional approval by maintainer policy (no completed AI review)",
