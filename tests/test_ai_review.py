@@ -501,6 +501,8 @@ def test_workflow_uses_pinned_shared_provider_tools():
     assert "ref: 3eee5e44ca76d284dff921ed16d3c682f407eea8" in workflow
     assert "steps.claude_status.outputs.status == 'unavailable'" in workflow
     assert "steps.model.outputs.structured_output == ''" in workflow
+    assert "Configure the repository CLAUDE_CODE_OAUTH_TOKEN secret. No approval issued." in workflow
+    assert "present=false" not in workflow
     assert "python3 scripts/ai-review.py check-target" in workflow
     assert workflow.count("uses: anthropics/claude-code-action@") == 1
     assert workflow.count("run: python3 scripts/ai-review.py submit") == 1
@@ -559,9 +561,22 @@ def test_fallback_errors_never_approve(provider_outage, monkeypatch, key, value)
         review.provider_verdict({"files": []})
 
 
-def test_invalid_policy_reason_never_approves(provider_outage, monkeypatch):
+@pytest.mark.parametrize(
+    ("claude_reason", "codex_reason"),
+    [
+        ("no_model_response", ""),
+        ("not_configured", "review_timeout"),
+        ("authentication_failed", "review_timeout"),
+        ("authentication", "review_timeout"),
+        ("oauth_org_not_allowed", "review_timeout"),
+        ("no_model_response", "trigger_not_configured"),
+        ("no_model_response", "connector_not_linked"),
+    ],
+)
+def test_configuration_errors_never_receive_policy_approval(provider_outage, monkeypatch, claude_reason, codex_reason):
     monkeypatch.setenv("CODEX_STATUS", "unavailable")
-    monkeypatch.setenv("CODEX_REASON", "")
+    monkeypatch.setenv("CLAUDE_REASON", claude_reason)
+    monkeypatch.setenv("CODEX_REASON", codex_reason)
     with pytest.raises(review.ReviewValidationError):
         review.provider_verdict({"files": []})
 
