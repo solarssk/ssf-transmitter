@@ -513,16 +513,19 @@ def test_workflow_uses_pinned_shared_provider_tools():
     assert "repository: solarssk/admitto" in workflow
     assert "scripts/ai-review-status.mjs" in workflow
     assert "node scripts/ai-review-status.mjs" in workflow
-    assert "ref: ed6d68fbc777114dc260cdbe343c5787d05750af" in workflow
+    assert "ref: 9ac8caf3bcb811155d95a4f837bdec1c9ffba3d5" in workflow
     assert "steps.claude_status.outputs.status == 'unavailable'" in workflow
     assert "steps.model.outputs.structured_output == ''" in workflow
     assert "Configure the repository CLAUDE_CODE_OAUTH_TOKEN secret. No approval issued." in workflow
     assert "present=false" not in workflow
     assert "python3 scripts/ai-review.py check-target" in workflow
+    codex_step = workflow.split("      - name: Request Codex subscription fallback")[1]
+    codex_step = codex_step.split("      - name: Publish")[0]
+    assert "BASE_SHA: ${{ steps.target.outputs.base_sha }}" in codex_step
     assert workflow.count("uses: anthropics/claude-code-action@") == 1
     assert workflow.count("run: python3 scripts/ai-review.py submit") == 1
     ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
-    assert "ref: ed6d68fbc777114dc260cdbe343c5787d05750af" in ci
+    assert "ref: 9ac8caf3bcb811155d95a4f837bdec1c9ffba3d5" in ci
     assert "node --test scripts/ai-review-status.test.mjs" in ci
     assert "scripts/ai-review-codex.test.mjs" in ci
 

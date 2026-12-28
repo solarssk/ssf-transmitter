@@ -268,7 +268,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solarssk/admitto
-          ref: ed6d68fbc777114dc260cdbe343c5787d05750af
+          ref: 9ac8caf3bcb811155d95a4f837bdec1c9ffba3d5
           path: .ai-review-tools
           persist-credentials: false
           sparse-checkout: |
