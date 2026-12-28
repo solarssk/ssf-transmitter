@@ -514,100 +514,70 @@ def test_workflow_uses_pinned_shared_provider_tools():
     assert "scripts/ai-review-status.mjs" in workflow
     assert "node scripts/ai-review-status.mjs" in workflow
     assert "ref: 9ac8caf3bcb811155d95a4f837bdec1c9ffba3d5" in workflow
-    assert "steps.claude_status.outputs.status == 'unavailable'" in workflow
-    assert "steps.model.outputs.structured_output == ''" in workflow
+    assert "CLAUDE_REASON: ${{ steps.claude_status.outputs.reason }}" in workflow
+    assert "codex" not in workflow.lower()
     assert "Configure the repository CLAUDE_CODE_OAUTH_TOKEN secret. No approval issued." in workflow
     assert "present=false" not in workflow
-    assert "python3 scripts/ai-review.py check-target" in workflow
-    codex_step = workflow.split("      - name: Request Codex subscription fallback")[1]
-    codex_step = codex_step.split("      - name: Publish")[0]
-    assert "BASE_SHA: ${{ steps.target.outputs.base_sha }}" in codex_step
     assert workflow.count("uses: anthropics/claude-code-action@") == 1
     assert workflow.count("run: python3 scripts/ai-review.py submit") == 1
     ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
     assert "ref: 9ac8caf3bcb811155d95a4f837bdec1c9ffba3d5" in ci
     assert "node --test scripts/ai-review-status.test.mjs" in ci
-    assert "scripts/ai-review-codex.test.mjs" in ci
+    assert "ai-review-codex" not in ci
 
 
 @pytest.fixture
-def provider_outage(monkeypatch):
+def outage(monkeypatch, tmp_path):
+    files = [file_patch()]
+    monkeypatch.setattr(review, "STATE", tmp_path)
+    monkeypatch.setattr(review, "pages", lambda path: files)
+    monkeypatch.setattr(review, "api", lambda path: pr())  # GET only, no review POST
+    digest = hashlib.sha256(review.build_diff(files, 1).encode()).hexdigest()
+    (tmp_path / "target.json").write_text(
+        json.dumps({**review.snapshot(pr()), "files": ["app/main.py"], "digest": digest})
+    )
+    monkeypatch.setattr(sys, "argv", ["ai-review.py", "submit"])
     monkeypatch.setenv("CLAUDE_STATUS", "unavailable")
-    monkeypatch.setenv("CLAUDE_REASON", "no_model_response")
+    monkeypatch.setenv("CLAUDE_REASON", "rate_limit")
+    monkeypatch.setenv("MODEL_OUTCOME", "failure")
     monkeypatch.setenv("STRUCTURED", "")
-    monkeypatch.setenv("CODEX_OUTCOME", "success")
-    monkeypatch.setenv("CODEX_STATUS", "clean")
-    monkeypatch.setenv("CODEX_RESULT_ID", "123")
-    monkeypatch.setenv("CODEX_RESULT_KIND", "comment")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    return tmp_path
 
 
-def test_codex_clean_result_is_distinct_from_claude_review(provider_outage):
-    approve, source, text = review.provider_verdict({"files": []})
-    assert approve
-    assert source == "Codex subscription fallback"
-    assert text.endswith("/pull/12#issuecomment-123")
-
-
-def test_codex_findings_do_not_approve(provider_outage, monkeypatch):
-    monkeypatch.setenv("CODEX_STATUS", "findings")
-    monkeypatch.setenv("CODEX_RESULT_KIND", "review")
-    approve, _, text = review.provider_verdict({"files": []})
-    assert not approve
-    assert text.endswith("/pull/12#pullrequestreview-123")
+@pytest.mark.parametrize(
+    "reason", ["rate_limit", "usage_limit", "overloaded", "server_error", "provider_service", "no_model_response"]
+)
+def test_outage_passes_without_posting_approval(outage, monkeypatch, reason):
+    monkeypatch.setenv("CLAUDE_REASON", reason)
+    assert review.main() == 0
+    assert (outage / "output").read_text() == "state=unverified\n"
+    assert "No approval issued" in (outage / "summary").read_text()
 
 
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        ("CODEX_STATUS", "error"),
-        ("CODEX_STATUS", "stale"),
-        ("CODEX_STATUS", ""),
-        ("CODEX_OUTCOME", "failure"),
-        ("CODEX_RESULT_ID", "abc"),
-        ("CODEX_RESULT_KIND", "review"),
+        ("CLAUDE_REASON", "not_configured"),
+        ("CLAUDE_REASON", "authentication_failed"),
+        ("CLAUDE_REASON", "billing_error"),
+        ("CLAUDE_REASON", "unknown"),
+        ("CLAUDE_STATUS", "error"),
         ("STRUCTURED", "{}"),
+        ("STRUCTURED", result()),
     ],
 )
-def test_fallback_errors_never_approve(provider_outage, monkeypatch, key, value):
+def test_unconfirmed_outages_fail(outage, monkeypatch, key, value):
     monkeypatch.setenv(key, value)
-    with pytest.raises(review.ReviewValidationError):
-        review.provider_verdict({"files": []})
+    assert review.main() == 1
+    assert not (outage / "output").exists()
 
 
-@pytest.mark.parametrize(
-    ("claude_reason", "codex_reason"),
-    [
-        ("rate_limit", "review_timeout"),
-        ("overloaded", "review_timeout"),
-        ("server_error", "review_timeout"),
-        ("usage_limit", "review_timeout"),
-        ("provider_service", "review_timeout"),
-        ("no_model_response", ""),
-        ("no_model_response", "review_timeout"),
-        ("not_configured", "review_timeout"),
-        ("authentication_failed", "review_timeout"),
-        ("authentication", "review_timeout"),
-        ("oauth_org_not_allowed", "review_timeout"),
-        ("no_model_response", "trigger_not_configured"),
-        ("no_model_response", "connector_not_linked"),
-    ],
-)
-def test_unavailable_providers_never_approve(provider_outage, monkeypatch, claude_reason, codex_reason):
-    monkeypatch.setenv("CODEX_STATUS", "unavailable")
-    monkeypatch.setenv("CLAUDE_REASON", claude_reason)
-    monkeypatch.setenv("CODEX_REASON", codex_reason)
-    with pytest.raises(review.ReviewValidationError):
-        review.provider_verdict({"files": []})
-
-
-def test_fallback_rechecks_target_before_request(monkeypatch, tmp_path):
-    monkeypatch.setattr(review, "STATE", tmp_path)
-    (tmp_path / "target.json").write_text(json.dumps(review.snapshot(pr())))
-    monkeypatch.setattr(review, "api", lambda path: pr())
-    review.check_target()
+def test_stale_outage_fails(outage, monkeypatch):
     monkeypatch.setattr(review, "api", lambda path: pr(state="closed"))
-    with pytest.raises(review.ReviewValidationError):
-        review.check_target()
+    assert review.main() == 1
+    assert not (outage / "output").exists()
 
 
 def test_closed_pr_between_validation_and_post_is_not_approved(monkeypatch, tmp_path):
