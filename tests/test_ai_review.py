@@ -491,26 +491,89 @@ def test_workflow_never_checks_out_pr_code():
     assert '--tools "Read,Grep,Glob"' in workflow
     assert "--permission-mode dontAsk" in workflow
     assert "--strict-mcp-config" in workflow
-    assert (
-        "MODEL_OUTCOME: ${{ steps.retry_two.outcome != 'skipped' && steps.retry_two.outcome || "
-        "steps.retry_one.outcome != 'skipped' && steps.retry_one.outcome || steps.model.outcome }}"
-    ) in workflow
-    assert (
-        "STRUCTURED: ${{ steps.retry_two.outputs.structured_output || "
-        "steps.retry_one.outputs.structured_output || steps.model.outputs.structured_output }}"
-    ) in workflow
+    assert "MODEL_OUTCOME: ${{ steps.model.outcome }}" in workflow
+    assert "STRUCTURED: ${{ steps.model.outputs.structured_output }}" in workflow
 
 
-def test_workflow_retries_only_failed_actions_without_a_result():
+def test_workflow_uses_pinned_shared_provider_tools():
     workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ai-review.yml").read_text()
-    for previous in ("model", "retry_one"):
-        condition = (
-            f"!cancelled() && steps.{previous}.outcome == 'failure' && steps.{previous}.outputs.structured_output == ''"
-        )
-        assert workflow.count(condition) == 2  # wait and retry
-    assert workflow.count("uses: anthropics/claude-code-action@") == 3
-    assert workflow.count("timeout-minutes: 15") == 3
+    assert "repository: solarssk/admitto" in workflow
+    assert "ref: 3eee5e44ca76d284dff921ed16d3c682f407eea8" in workflow
+    assert "steps.claude_status.outputs.status == 'unavailable'" in workflow
+    assert "steps.model.outputs.structured_output == ''" in workflow
+    assert "python3 scripts/ai-review.py check-target" in workflow
+    assert workflow.count("uses: anthropics/claude-code-action@") == 1
     assert workflow.count("run: python3 scripts/ai-review.py submit") == 1
+
+
+@pytest.fixture
+def provider_outage(monkeypatch):
+    monkeypatch.setenv("CLAUDE_STATUS", "unavailable")
+    monkeypatch.setenv("CLAUDE_REASON", "no_model_response")
+    monkeypatch.setenv("STRUCTURED", "")
+    monkeypatch.setenv("CODEX_OUTCOME", "success")
+    monkeypatch.setenv("CODEX_STATUS", "clean")
+    monkeypatch.setenv("CODEX_RESULT_ID", "123")
+    monkeypatch.setenv("CODEX_RESULT_KIND", "comment")
+
+
+def test_codex_clean_result_is_distinct_from_claude_review(provider_outage):
+    approve, source, text = review.provider_verdict({"files": []})
+    assert approve
+    assert source == "Codex subscription fallback"
+    assert text.endswith("/pull/12#issuecomment-123")
+
+
+def test_codex_findings_do_not_approve(provider_outage, monkeypatch):
+    monkeypatch.setenv("CODEX_STATUS", "findings")
+    monkeypatch.setenv("CODEX_RESULT_KIND", "review")
+    approve, _, text = review.provider_verdict({"files": []})
+    assert not approve
+    assert text.endswith("/pull/12#pullrequestreview-123")
+
+
+def test_confirmed_dual_outage_is_explicit_policy_only(provider_outage, monkeypatch):
+    monkeypatch.setenv("CODEX_STATUS", "unavailable")
+    monkeypatch.setenv("CODEX_REASON", "review_timeout")
+    approve, source, text = review.provider_verdict({"files": []})
+    assert approve
+    assert "no completed AI review" in source
+    assert "must review the full diff manually" in text
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("CODEX_STATUS", "error"),
+        ("CODEX_STATUS", "stale"),
+        ("CODEX_STATUS", ""),
+        ("CODEX_OUTCOME", "failure"),
+        ("CODEX_RESULT_ID", "abc"),
+        ("CODEX_RESULT_KIND", "review"),
+        ("STRUCTURED", "{}"),
+    ],
+)
+def test_fallback_errors_never_approve(provider_outage, monkeypatch, key, value):
+    monkeypatch.setenv(key, value)
+    with pytest.raises(review.ReviewValidationError):
+        review.provider_verdict({"files": []})
+
+
+def test_invalid_policy_reason_never_approves(provider_outage, monkeypatch):
+    monkeypatch.setenv("CODEX_STATUS", "unavailable")
+    monkeypatch.setenv("CODEX_REASON", "")
+    with pytest.raises(review.ReviewValidationError):
+        review.provider_verdict({"files": []})
+
+
+def test_fallback_rechecks_target_before_request(monkeypatch, tmp_path):
+    monkeypatch.setattr(review, "STATE", tmp_path)
+    (tmp_path / "target.json").write_text(json.dumps(review.snapshot(pr())))
+    monkeypatch.setattr(review, "api", lambda path: pr())
+    review.check_target()
+    monkeypatch.setattr(review, "api", lambda path: pr(state="closed"))
+    with pytest.raises(review.ReviewValidationError):
+        review.check_target()
 
 
 def test_closed_pr_between_validation_and_post_is_not_approved(monkeypatch, tmp_path):
