@@ -368,29 +368,7 @@ def provider_verdict(target: dict) -> tuple[bool, str, str]:
         )
         return status == "clean", "Codex subscription fallback", text + url
 
-    if status != "unavailable":
-        raise ReviewValidationError("No verified Codex result or confirmed provider unavailability")
-
-    # Same explicit maintainer policy as Admitto: never describe this as a completed review.
-    # This path covers provider unavailability only; unknown/validation/API failures fail closed.
-    reason = os.environ.get("CLAUDE_REASON", "")
-    codex_reason = os.environ.get("CODEX_REASON", "")
-    transient_reasons = {
-        "rate_limit",
-        "overloaded",
-        "server_error",
-        "usage_limit",
-        "provider_service",
-    }
-    if reason not in transient_reasons or codex_reason != "review_timeout":
-        raise ReviewValidationError("Provider configuration or unconfirmed outage; no policy approval")
-    return (
-        True,
-        "Conditional approval by maintainer policy (no completed AI review)",
-        f"Claude was unavailable ({reason}); Codex was unavailable ({codex_reason}). "
-        "This approval satisfies only the review gate and does not confirm code correctness. "
-        "The maintainer must review the full diff manually before merging. Required CI checks still apply.",
-    )
+    raise ReviewValidationError("No verified Codex result; no approval issued")
 
 
 def submit() -> bool:
@@ -436,8 +414,6 @@ def submit() -> bool:
     if output_file:
         if source == "Codex subscription fallback":
             state = "codex-clean" if approve else "codex-findings"
-        elif source.startswith("Conditional approval"):
-            state = "no-provider"
         else:
             state = "approved" if approve else "findings"
         try:

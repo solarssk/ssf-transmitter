@@ -194,9 +194,7 @@ jobs:
           MODEL_OUTCOME: ${{ steps.model.outcome }}
           STRUCTURED: ${{ steps.model.outputs.structured_output }}
           CLAUDE_STATUS: ${{ steps.claude_status.outputs.status }}
-          CLAUDE_REASON: ${{ steps.claude_status.outputs.reason }}
           CODEX_STATUS: ${{ steps.codex.outputs.status }}
-          CODEX_REASON: ${{ steps.codex.outputs.reason }}
           CODEX_RESULT_ID: ${{ steps.codex.outputs.resultId }}
           CODEX_RESULT_KIND: ${{ steps.codex.outputs.resultKind }}
           CODEX_OUTCOME: ${{ steps.codex.outcome }}

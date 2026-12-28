@@ -521,6 +521,10 @@ def test_workflow_uses_pinned_shared_provider_tools():
     assert "python3 scripts/ai-review.py check-target" in workflow
     assert workflow.count("uses: anthropics/claude-code-action@") == 1
     assert workflow.count("run: python3 scripts/ai-review.py submit") == 1
+    ci = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+    assert "ref: ed6d68fbc777114dc260cdbe343c5787d05750af" in ci
+    assert "node --test scripts/ai-review-status.test.mjs" in ci
+    assert "scripts/ai-review-codex.test.mjs" in ci
 
 
 @pytest.fixture
@@ -549,16 +553,6 @@ def test_codex_findings_do_not_approve(provider_outage, monkeypatch):
     assert text.endswith("/pull/12#pullrequestreview-123")
 
 
-def test_confirmed_dual_outage_is_explicit_policy_only(provider_outage, monkeypatch):
-    monkeypatch.setenv("CLAUDE_REASON", "rate_limit")
-    monkeypatch.setenv("CODEX_STATUS", "unavailable")
-    monkeypatch.setenv("CODEX_REASON", "review_timeout")
-    approve, source, text = review.provider_verdict({"files": []})
-    assert approve
-    assert "no completed AI review" in source
-    assert "must review the full diff manually" in text
-
-
 @pytest.mark.parametrize(
     ("key", "value"),
     [
@@ -580,6 +574,11 @@ def test_fallback_errors_never_approve(provider_outage, monkeypatch, key, value)
 @pytest.mark.parametrize(
     ("claude_reason", "codex_reason"),
     [
+        ("rate_limit", "review_timeout"),
+        ("overloaded", "review_timeout"),
+        ("server_error", "review_timeout"),
+        ("usage_limit", "review_timeout"),
+        ("provider_service", "review_timeout"),
         ("no_model_response", ""),
         ("no_model_response", "review_timeout"),
         ("not_configured", "review_timeout"),
@@ -590,7 +589,7 @@ def test_fallback_errors_never_approve(provider_outage, monkeypatch, key, value)
         ("no_model_response", "connector_not_linked"),
     ],
 )
-def test_configuration_errors_never_receive_policy_approval(provider_outage, monkeypatch, claude_reason, codex_reason):
+def test_unavailable_providers_never_approve(provider_outage, monkeypatch, claude_reason, codex_reason):
     monkeypatch.setenv("CODEX_STATUS", "unavailable")
     monkeypatch.setenv("CLAUDE_REASON", claude_reason)
     monkeypatch.setenv("CODEX_REASON", codex_reason)
