@@ -92,7 +92,7 @@ def dismiss(head: str) -> None:
             review["user"]["login"] == BOT
             and review["state"] == "APPROVED"
             and review["commit_id"] == head
-            and review.get("body", "").startswith("[ssf-ai-review]")
+            and review.get("body", "").startswith(("[ssf-ai-review]", "<!-- ssf-ai-review:"))
         ):
             api(
                 prefix() + f"/reviews/{review['id']}/dismissals",
@@ -278,6 +278,9 @@ def prepare() -> None:
         raise ReviewValidationError("PR changed while collecting the diff")
     STATE.mkdir(exist_ok=True)
     (STATE / "pr.diff").write_text(diff)
+    (STATE / "files.json").write_text(
+        json.dumps([{key: file[key] for key in ("additions", "deletions")} for file in files])
+    )
     (STATE / "target.json").write_text(
         json.dumps(
             {
@@ -331,6 +334,43 @@ def verdict(raw: str, files: list[str], outcome: str) -> tuple[bool, str]:
     return value["verdict"] == "approve" and not findings, body
 
 
+def check_target() -> None:
+    target = json.loads((STATE / "target.json").read_text())
+    current = api(prefix())
+    if not eligible(current) or snapshot(current) != {key: target[key] for key in ("head", "base", "base_ref")}:
+        raise ReviewValidationError("PR target changed; no fallback requested")
+
+
+def provider_verdict(target: dict) -> tuple[bool, str, str]:
+    raw = os.environ.get("STRUCTURED", "")
+    if os.environ.get("CLAUDE_STATUS") != "unavailable":
+        approve, text = verdict(raw, target["files"], os.environ.get("MODEL_OUTCOME", ""))
+        return approve, "Automated Claude review", text
+
+    # A provider outage is not a second chance to discard actual model findings.
+    if raw or os.environ.get("CODEX_OUTCOME") != "success":
+        raise ReviewValidationError("Provider fallback failed or a Claude result exists")
+    status = os.environ.get("CODEX_STATUS")
+    if status in {"clean", "findings"}:
+        result_id = os.environ.get("CODEX_RESULT_ID", "")
+        kind = os.environ.get("CODEX_RESULT_KIND")
+        expected_kind = "comment" if status == "clean" else "review"
+        if not re.fullmatch(r"[1-9][0-9]*", result_id) or kind != expected_kind:
+            raise ReviewValidationError("Invalid Codex result reference")
+        anchor = "issuecomment" if kind == "comment" else "pullrequestreview"
+        repo = os.environ["GITHUB_REPOSITORY"]
+        number = os.environ["PR_NUMBER"]
+        url = f"https://github.com/{repo}/pull/{number}#{anchor}-{result_id}"
+        text = (
+            "Claude was unavailable. The official Codex connector reported no major issues for this commit. "
+            if status == "clean"
+            else "Claude was unavailable. Codex reported findings; address them before merging. "
+        )
+        return status == "clean", "Codex subscription fallback", text + url
+
+    raise ReviewValidationError("No verified Codex result; no approval issued")
+
+
 def submit() -> bool:
     target = json.loads((STATE / "target.json").read_text())
     current = api(prefix())
@@ -340,10 +380,12 @@ def submit() -> bool:
     diff = build_diff(files, current["changed_files"], snapshot(current))
     if hashlib.sha256(diff.encode()).hexdigest() != target["digest"]:
         raise ReviewValidationError("Diff changed; no review published")
-    approve, text = verdict(os.environ.get("STRUCTURED", ""), target["files"], os.environ.get("MODEL_OUTCOME", ""))
+    approve, source, text = provider_verdict(target)
+    heading = "AI review" if source == "Automated Claude review" else source
     body = (
-        f"[ssf-ai-review] Automated Claude review of `{target['head']}`. "
-        f"The maintainer merges; CI still applies.\n\n{text}"
+        f"<!-- ssf-ai-review:{target['head']} -->\n"
+        f"**{heading}** of `{target['head'][:7]}` (automated, second identity; the maintainer merges). "
+        f"Model, coverage and run details are in the AI review status comment.\n\n{text}"
     )
     # Full comparison immediately before posting, including the base commit.
     final = api(prefix())
@@ -368,6 +410,17 @@ def submit() -> bool:
                 {"message": "Unable to confirm the reviewed target after publication; approval withdrawn."},
             )
             raise
+    output_file = os.environ.get("GITHUB_OUTPUT")
+    if output_file:
+        if source == "Codex subscription fallback":
+            state = "codex-clean" if approve else "codex-findings"
+        else:
+            state = "approved" if approve else "findings"
+        try:
+            with Path(output_file).open("a") as output:
+                output.write(f"state={state}\n")
+        except OSError:
+            logger.warning("Unable to record the review status for the status comment")
     return approve
 
 
@@ -376,9 +429,12 @@ def main() -> int:
         if sys.argv[1:] == ["prepare"]:
             prepare()
             return 0
+        if sys.argv[1:] == ["check-target"]:
+            check_target()
+            return 0
         if sys.argv[1:] == ["submit"]:
             return 0 if submit() else 1
-        raise ReviewValidationError("Expected prepare or submit")
+        raise ReviewValidationError("Expected prepare, check-target or submit")
     except ReviewValidationError as exc:
         logger.error("AI review validation failed: %s", exc)
         return 1

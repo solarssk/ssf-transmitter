@@ -252,6 +252,39 @@ jobs:
           docker rm -f smoke-arm64
           [ -n "$ok" ] || { echo "::error::container did not become healthy"; exit 1; }
 
+  ai-review-tools:
+    name: AI review tooling
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the pinned reviewer and its tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: solarssk/admitto
+          ref: 9ac8caf3bcb811155d95a4f837bdec1c9ffba3d5
+          path: .ai-review-tools
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ai-review-outcome.mjs
+            scripts/ai-review-outcome.test.mjs
+            scripts/ai-review-codex.mjs
+            scripts/ai-review-codex.test.mjs
+            scripts/ai-review-status.mjs
+            .github/workflows/ai-review.yml
+          sparse-checkout-cone-mode: false
+
+      - name: Test shared provider code and the SSF adapter
+        run: |
+          node --test .ai-review-tools/scripts/ai-review-outcome.test.mjs .ai-review-tools/scripts/ai-review-codex.test.mjs
+          node --test scripts/ai-review-status.test.mjs
+
   dependency-lock:
     name: Verify uv.lock matches pyproject.toml
     runs-on: ubuntu-latest

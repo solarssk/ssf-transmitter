@@ -11,6 +11,8 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    assignees:
+      - "solarssk"
     labels:
       - "dependencies"
       - "type: chore"
@@ -35,6 +37,8 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    assignees:
+      - "solarssk"
     labels:
       - "dependencies"
       - "type: chore"
@@ -47,6 +51,8 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    assignees:
+      - "solarssk"
     labels:
       - "dependencies"
       - "type: chore"
@@ -58,6 +64,8 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    assignees:
+      - "solarssk"
     labels:
       - "dependencies"
       - "type: chore"
@@ -75,6 +83,8 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    assignees:
+      - "solarssk"
     labels:
       - "dependencies"
       - "type: chore"
