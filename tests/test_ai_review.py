@@ -550,6 +550,7 @@ def test_codex_findings_do_not_approve(provider_outage, monkeypatch):
 
 
 def test_confirmed_dual_outage_is_explicit_policy_only(provider_outage, monkeypatch):
+    monkeypatch.setenv("CLAUDE_REASON", "rate_limit")
     monkeypatch.setenv("CODEX_STATUS", "unavailable")
     monkeypatch.setenv("CODEX_REASON", "review_timeout")
     approve, source, text = review.provider_verdict({"files": []})
@@ -580,6 +581,7 @@ def test_fallback_errors_never_approve(provider_outage, monkeypatch, key, value)
     ("claude_reason", "codex_reason"),
     [
         ("no_model_response", ""),
+        ("no_model_response", "review_timeout"),
         ("not_configured", "review_timeout"),
         ("authentication_failed", "review_timeout"),
         ("authentication", "review_timeout"),
