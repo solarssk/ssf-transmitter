@@ -381,7 +381,6 @@ def provider_verdict(target: dict) -> tuple[bool, str, str]:
         "server_error",
         "usage_limit",
         "provider_service",
-        "no_model_response",
     }
     if reason not in transient_reasons or codex_reason != "review_timeout":
         raise ReviewValidationError("Provider configuration or unconfirmed outage; no policy approval")
