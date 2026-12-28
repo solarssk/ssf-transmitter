@@ -89,10 +89,10 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$CLAUDE_TOKEN" ]; then
-            echo 'present=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'present=true' >> "$GITHUB_OUTPUT"
+            echo 'Configure the repository CLAUDE_CODE_OAUTH_TOKEN secret. No approval issued.'
+            exit 1
           fi
+          echo 'present=true' >> "$GITHUB_OUTPUT"
           DELIM="EOF_$(openssl rand -hex 12)"
           {
             echo "prompt<<${DELIM}"
